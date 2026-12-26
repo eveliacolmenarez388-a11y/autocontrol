@@ -3,12 +3,12 @@
  *  FRONTEND PWA: AUTOCONTROL (Empresas Polar)
  *  Créditos: Christian Silva, Rober Aparicio,
  *            Evelia Colmenarez, Rafael Torres y Carlos Betancourd
- *  Versión: 1.2 (Diciembre 2026) — Validadores Empaque + Nombres Fábrica + UI Pro
+ *  Versión: 1.3 (Diciembre 2026) — Selección múltiple dinámica en Empaque
  * ============================================================
  */
 
 const CONFIG = {
-  APP_VERSION: 'v1.2',
+  APP_VERSION: 'v1.3',
   SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbw6AuJCfQLZJ85Sl88c1AbTPTbELa1zxfXcqXRBXmIkW5gq5-2oTK6FZXabTwFVzV0/exec',
   MAX_IMAGE_SIDE: 1280,   // Resolución óptima para leer formatos y pesar poco
   JPEG_QUALITY: 0.72,     // Peso típico resultante: ~100–220 KB por foto
@@ -38,18 +38,21 @@ const TABS = [
         id: 'emp_maquina',
         nombre: 'Autocontrol por Máquina',
         validatorLabel: 'Máquina',
+        validatorLabelPlural: 'las máquinas',
         validatorOptions: ['Rov1', 'Rov2', '6', '7', '8', '9', '10', '11']
       },
       {
         id: 'emp_enfardador',
         nombre: 'Autocontrol por Enfardador',
         validatorLabel: 'Enfardador',
+        validatorLabelPlural: 'los enfardadores',
         validatorOptions: ['N1', 'N4', 'N5', 'N6']
       },
       {
         id: 'emp_paletizadora',
         nombre: 'Autocontrol por Paletizadora',
         validatorLabel: 'Paletizadora',
+        validatorLabelPlural: 'las paletizadoras',
         validatorOptions: ['N1', 'N4', 'N5', 'N6']
       }
     ]
@@ -92,7 +95,7 @@ const state = {
   },
   borradores: {},
   cola: [],
-  invalidSlots: {},       // moduloId -> Set(slotId)
+  invalidEquipos: {},     // moduloId -> Set(equipo | '__LEGACY__')
   isSending: false,
   lastPdf: null,          // { blob, fileName, whatsappText, statusText, pages, sizeKB }
   lastPdfByModule: {}     // moduloId -> mismo objeto (sesión actual)
@@ -265,10 +268,23 @@ function escapeHtml(txt) {
     .replace(/'/g, '&#039;');
 }
 
-function crearSlotVacio() {
+function moduloUsaValidador(moduloId) {
+  const info = MODULO_MAP.get(moduloId);
+  return Boolean(info && Array.isArray(info.validatorOptions) && info.validatorOptions.length > 0);
+}
+
+function ordenarEquipos(info, lista) {
+  const validos = new Set(info.validatorOptions || []);
+  const unicos = [...new Set((lista || []).filter((eq) => validos.has(eq)))];
+  return unicos.sort(
+    (a, b) => info.validatorOptions.indexOf(a) - info.validatorOptions.indexOf(b)
+  );
+}
+
+function crearSlotVacio(equipo = '') {
   return {
     id: generarId('S'),
-    equipo: '',
+    equipo: String(equipo || ''),
     observacion: '',
     base64: '',
     mimeType: 'image/jpeg',
@@ -280,11 +296,13 @@ function crearSlotVacio() {
 
 function crearBorradorVacio(moduloId) {
   const info = MODULO_MAP.get(moduloId);
+  const usaVal = moduloUsaValidador(moduloId);
   return {
     moduloId,
     area: info ? info.area : '',
     modulo: info ? info.nombre : moduloId,
-    slots: [crearSlotVacio()],
+    equiposSeleccionados: [],
+    slots: usaVal ? [] : [crearSlotVacio('')],
     estado: 'vacio',
     ultimoEnvio: null,
     actualizadoEn: Date.now()
@@ -299,39 +317,50 @@ function inicializarBorradoresEnMemoria() {
   });
 }
 
-function moduloUsaValidador(moduloId) {
-  const info = MODULO_MAP.get(moduloId);
-  return Boolean(info && Array.isArray(info.validatorOptions) && info.validatorOptions.length > 0);
-}
-
 function fotosListas(draft) {
   if (!draft || !Array.isArray(draft.slots)) return [];
   return draft.slots.filter((s) => Boolean(s.base64));
 }
 
-function fotosSinEquipo(moduloId) {
-  if (!moduloUsaValidador(moduloId)) return 0;
-  const draft = state.borradores[moduloId];
-  return fotosListas(draft).filter((s) => !String(s.equipo || '').trim()).length;
+function slotsDeEquipo(draft, equipo) {
+  if (!draft || !Array.isArray(draft.slots)) return [];
+  return draft.slots.filter((s) => String(s.equipo || '').trim() === equipo);
 }
 
-function tieneContenido(draft) {
-  if (!draft || !Array.isArray(draft.slots)) return false;
-  return draft.slots.some(
-    (s) =>
-      Boolean(s.base64) ||
-      String(s.observacion || '').trim().length > 0 ||
-      String(s.equipo || '').trim().length > 0
+function fotosDeEquipo(draft, equipo) {
+  return slotsDeEquipo(draft, equipo).filter((s) => Boolean(s.base64));
+}
+
+function slotsHuerfanos(moduloId) {
+  if (!moduloUsaValidador(moduloId)) return [];
+  const draft = state.borradores[moduloId];
+  if (!draft || !Array.isArray(draft.slots)) return [];
+  return draft.slots.filter(
+    (s) => !String(s.equipo || '').trim() && (Boolean(s.base64) || String(s.observacion || '').trim().length > 0)
   );
 }
 
-function slotEsInvalido(moduloId, slotId) {
-  return Boolean(state.invalidSlots[moduloId] && state.invalidSlots[moduloId].has(slotId));
+function tieneContenido(draft) {
+  if (!draft) return false;
+  if (Array.isArray(draft.equiposSeleccionados) && draft.equiposSeleccionados.length > 0) {
+    return true;
+  }
+  if (!Array.isArray(draft.slots)) return false;
+  return draft.slots.some(
+    (s) => Boolean(s.base64) || String(s.observacion || '').trim().length > 0
+  );
 }
 
-function limpiarErrorSlot(moduloId, slotId) {
-  if (state.invalidSlots[moduloId]) {
-    state.invalidSlots[moduloId].delete(slotId);
+function equipoEsInvalido(moduloId, equipo) {
+  return Boolean(state.invalidEquipos[moduloId] && state.invalidEquipos[moduloId].has(equipo));
+}
+
+function limpiarErrorEquipo(moduloId, equipo) {
+  if (state.invalidEquipos[moduloId]) {
+    state.invalidEquipos[moduloId].delete(equipo);
+    if (state.invalidEquipos[moduloId].size === 0) {
+      delete state.invalidEquipos[moduloId];
+    }
   }
 }
 
@@ -421,30 +450,61 @@ async function cargarBorradoresYCola() {
   ]);
 
   borradoresArr.forEach((b) => {
-    if (b && MODULO_MAP.has(b.moduloId)) {
-      const info = MODULO_MAP.get(b.moduloId);
-      // Actualiza área y nombre del módulo para reflejar los nombres de v1.2
-      b.area = info.area;
-      b.modulo = info.nombre;
-      if (!Array.isArray(b.slots) || b.slots.length === 0) {
-        b.slots = [crearSlotVacio()];
-      } else {
-        b.slots = b.slots.map((s) => {
-          const base = crearSlotVacio();
-          const equipoVal = typeof s.equipo === 'string' ? s.equipo : '';
-          const equipoFinal = Array.isArray(info.validatorOptions) && !info.validatorOptions.includes(equipoVal)
-            ? ''
-            : equipoVal;
-          return {
-            ...base,
-            ...s,
-            id: s.id || base.id,
-            equipo: equipoFinal
-          };
-        });
-      }
-      state.borradores[b.moduloId] = b;
+    if (!b || !MODULO_MAP.has(b.moduloId)) return;
+    const info = MODULO_MAP.get(b.moduloId);
+    b.area = info.area;
+    b.modulo = info.nombre;
+
+    const rawSlots = Array.isArray(b.slots) ? b.slots : [];
+
+    if (moduloUsaValidador(b.moduloId)) {
+      const validos = new Set(info.validatorOptions);
+      const candidatos = Array.isArray(b.equiposSeleccionados) ? [...b.equiposSeleccionados] : [];
+
+      const slotsNorm = rawSlots.map((s) => {
+        const base = crearSlotVacio('');
+        const eq = typeof s.equipo === 'string' && validos.has(s.equipo.trim())
+          ? s.equipo.trim()
+          : '';
+        if (eq) candidatos.push(eq);
+        return {
+          ...base,
+          ...s,
+          id: s.id || base.id,
+          equipo: eq
+        };
+      });
+
+      const seleccionados = ordenarEquipos(info, candidatos);
+      // Conservar slots de equipos elegidos y cualquier slot previo con foto/observación sin equipo
+      const slotsFinal = slotsNorm.filter((s) => {
+        if (s.equipo && seleccionados.includes(s.equipo)) return true;
+        if (!s.equipo && (Boolean(s.base64) || String(s.observacion || '').trim().length > 0)) {
+          return true;
+        }
+        return false;
+      });
+
+      // Garantizar al menos 1 espacio por cada equipo seleccionado
+      seleccionados.forEach((eq) => {
+        if (!slotsFinal.some((s) => s.equipo === eq)) {
+          slotsFinal.push(crearSlotVacio(eq));
+        }
+      });
+
+      b.equiposSeleccionados = seleccionados;
+      b.slots = slotsFinal;
+    } else {
+      b.equiposSeleccionados = [];
+      b.slots = rawSlots.length > 0
+        ? rawSlots.map((s) => {
+            const base = crearSlotVacio('');
+            return { ...base, ...s, id: s.id || base.id, equipo: '' };
+          })
+        : [crearSlotVacio('')];
     }
+
+    state.borradores[b.moduloId] = b;
   });
 
   inicializarBorradoresEnMemoria();
@@ -1053,24 +1113,22 @@ function enlazarEventosGlobales() {
     const moduloId = btn.dataset.modulo;
     const slotId = btn.dataset.slot;
 
-    if (action === 'select-equipo') {
-      seleccionarEquipoSlot(moduloId, slotId, btn.dataset.value || '');
+    if (action === 'toggle-equipo') {
+      toggleEquipoModulo(moduloId, btn.dataset.value || '');
     } else if (action === 'take-photo') {
-      const input = container.querySelector(
-        `input[data-input="cam"][data-modulo="${moduloId}"][data-slot="${slotId}"]`
-      );
+      const input = buscarFileInput(container, 'cam', moduloId, slotId);
       if (input) input.click();
     } else if (action === 'attach-photo') {
-      const input = container.querySelector(
-        `input[data-input="file"][data-modulo="${moduloId}"][data-slot="${slotId}"]`
-      );
+      const input = buscarFileInput(container, 'file', moduloId, slotId);
       if (input) input.click();
     } else if (action === 'clear-photo') {
       quitarFotoSlot(moduloId, slotId);
     } else if (action === 'remove-slot') {
       eliminarSlot(moduloId, slotId);
     } else if (action === 'add-slot') {
-      agregarSlot(moduloId);
+      agregarSlot(moduloId, '');
+    } else if (action === 'add-slot-equipo') {
+      agregarSlot(moduloId, btn.dataset.equipo || '');
     } else if (action === 'send-module') {
       enviarModulo(moduloId);
     } else if (action === 'draft-pdf') {
@@ -1085,13 +1143,23 @@ function enlazarEventosGlobales() {
   });
 
   container.addEventListener('change', async (e) => {
-    const input = e.target;
-    if (!input.matches('input[type="file"][data-modulo][data-slot]')) return;
+    const target = e.target;
 
-    const file = input.files && input.files[0];
-    const moduloId = input.dataset.modulo;
-    const slotId = input.dataset.slot;
-    input.value = '';
+    // Reasignación de foto heredada de versión anterior (si existía)
+    if (target.matches('select[data-action="assign-legacy-equipo"]')) {
+      const moduloId = target.dataset.modulo;
+      const slotId = target.dataset.slot;
+      const equipo = target.value;
+      if (equipo) await asignarEquipoASlotHuerfano(moduloId, slotId, equipo);
+      return;
+    }
+
+    if (!target.matches('input[type="file"][data-modulo][data-slot]')) return;
+
+    const file = target.files && target.files[0];
+    const moduloId = target.dataset.modulo;
+    const slotId = target.dataset.slot;
+    target.value = '';
 
     if (!file) return;
     await cargarFotoEnSlot(moduloId, slotId, file);
@@ -1166,99 +1234,82 @@ function enlazarEventosGlobales() {
   window.addEventListener('offline', actualizarEstadoRed);
 }
 
-/* ================= ACCIONES SOBRE SLOTS Y VALIDADORES ================= */
-
-async function seleccionarEquipoSlot(moduloId, slotId, valor) {
-  const draft = state.borradores[moduloId];
-  if (!draft) return;
-  const slot = draft.slots.find((s) => s.id === slotId);
-  if (!slot || !valor) return;
-
-  slot.equipo = valor;
-  limpiarErrorSlot(moduloId, slotId);
-  draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
-
-  actualizarSlotEquipoUI(moduloId, slotId);
-  await guardarBorrador(moduloId);
+function buscarFileInput(container, kind, moduloId, slotId) {
+  const inputs = container.querySelectorAll('input[type="file"]');
+  for (const inp of inputs) {
+    if (
+      inp.dataset.input === kind &&
+      inp.dataset.modulo === moduloId &&
+      inp.dataset.slot === slotId
+    ) {
+      return inp;
+    }
+  }
+  return null;
 }
 
-function actualizarSlotEquipoUI(moduloId, slotId) {
-  const draft = state.borradores[moduloId];
+/* ================= ACCIONES SOBRE EQUIPOS Y SLOTS ================= */
+
+async function toggleEquipoModulo(moduloId, valor) {
   const info = MODULO_MAP.get(moduloId);
-  if (!draft || !info) return;
-  const idx = draft.slots.findIndex((s) => s.id === slotId);
-  if (idx === -1) return;
-  const slot = draft.slots[idx];
+  const draft = state.borradores[moduloId];
+  if (!info || !draft || !valor || !info.validatorOptions.includes(valor)) return;
 
-  const valBox = document.querySelector(
-    `.validator-box[data-modulo="${moduloId}"][data-slot="${slotId}"]`
-  );
-  if (valBox) {
-    valBox.classList.remove('is-invalid');
-    valBox.classList.add('is-selected');
-    valBox.querySelectorAll('.chip-btn').forEach((chip) => {
-      const sel = chip.dataset.value === slot.equipo;
-      chip.classList.toggle('selected', sel);
-      chip.setAttribute('aria-pressed', sel ? 'true' : 'false');
-    });
-    const st = valBox.querySelector('.validator-status');
-    if (st) {
-      st.className = 'validator-status ok';
-      st.textContent = `✅ ${slot.equipo}`;
-    }
+  if (!Array.isArray(draft.equiposSeleccionados)) {
+    draft.equiposSeleccionados = [];
   }
 
-  const slotBox = document.querySelector(
-    `.slot-box[data-modulo="${moduloId}"][data-slot="${slotId}"]`
-  );
-  if (slotBox) {
-    slotBox.classList.remove('has-error');
-    const lbl = slotBox.querySelector('.slot-label');
-    if (lbl) {
-      lbl.innerHTML = `Foto ${idx + 1} <span class="slot-eq-tag">${escapeHtml(slot.equipo)}</span>`;
+  const yaActivo = draft.equiposSeleccionados.includes(valor);
+
+  if (yaActivo) {
+    const slotsEq = slotsDeEquipo(draft, valor);
+    const tieneDatos = slotsEq.some(
+      (s) => Boolean(s.base64) || String(s.observacion || '').trim().length > 0
+    );
+
+    if (tieneDatos) {
+      const ok = confirm(
+        `¿Desmarcar ${info.validatorLabel} ${valor}? Se borrarán sus fotos y observaciones guardadas.`
+      );
+      if (!ok) return;
     }
+
+    draft.equiposSeleccionados = draft.equiposSeleccionados.filter((e) => e !== valor);
+    draft.slots = draft.slots.filter((s) => String(s.equipo || '').trim() !== valor);
+    limpiarErrorEquipo(moduloId, valor);
+  } else {
+    draft.equiposSeleccionados = ordenarEquipos(info, [...draft.equiposSeleccionados, valor]);
+    if (!draft.slots.some((s) => String(s.equipo || '').trim() === valor)) {
+      draft.slots.push(crearSlotVacio(valor));
+    }
+    limpiarErrorEquipo(moduloId, valor);
   }
 
-  // Actualiza encabezado de tarjeta y botón Limpiar si hizo falta
-  const card = document.getElementById(`card-${moduloId}`);
-  if (card) {
-    const fotosCount = fotosListas(draft).length;
-    const faltan = fotosSinEquipo(moduloId);
-    const enColaCount = state.cola.filter((c) => c.moduloId === moduloId).length;
-    const badge = card.querySelector('.module-badge');
-    const tieneErrorActual = state.invalidSlots[moduloId] && state.invalidSlots[moduloId].size > 0;
+  draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
+  await guardarBorrador(moduloId);
+  reemplazarTarjetaModulo(moduloId);
+  actualizarContadoresYResumen();
+}
 
-    card.classList.toggle('has-error', Boolean(tieneErrorActual));
-    if (badge) {
-      if (fotosCount > 0 && faltan > 0) {
-        badge.className = 'module-badge err';
-        badge.textContent = `⚠️ Falta ${info.validatorLabel.toLowerCase()}`;
-      } else if (fotosCount > 0) {
-        badge.className = 'module-badge draft';
-        badge.textContent = `⚠️ ${fotosCount} foto(s) local`;
-      } else if (enColaCount > 0) {
-        badge.className = 'module-badge queue';
-        badge.textContent = `🟠 ${enColaCount} en cola`;
-      } else if (draft.ultimoEnvio) {
-        badge.className = 'module-badge sent';
-        badge.textContent = '✅ Enviado';
-      } else {
-        badge.className = 'module-badge';
-        badge.textContent = 'Sin foto';
-      }
-    }
+async function asignarEquipoASlotHuerfano(moduloId, slotId, equipo) {
+  const info = MODULO_MAP.get(moduloId);
+  const draft = state.borradores[moduloId];
+  if (!info || !draft || !info.validatorOptions.includes(equipo)) return;
+  const slot = draft.slots.find((s) => s.id === slotId);
+  if (!slot) return;
 
-    const sendRow = card.querySelector('.module-send-row');
-    if (sendRow && !sendRow.querySelector('[data-action="clear-module"]') && tieneContenido(draft)) {
-      const clearBtn = document.createElement('button');
-      clearBtn.type = 'button';
-      clearBtn.className = 'btn btn-ghost';
-      clearBtn.dataset.action = 'clear-module';
-      clearBtn.dataset.modulo = moduloId;
-      clearBtn.textContent = 'Limpiar';
-      sendRow.appendChild(clearBtn);
-    }
+  slot.equipo = equipo;
+  if (!Array.isArray(draft.equiposSeleccionados)) draft.equiposSeleccionados = [];
+  draft.equiposSeleccionados = ordenarEquipos(info, [...draft.equiposSeleccionados, equipo]);
+  limpiarErrorEquipo(moduloId, equipo);
+  if (slotsHuerfanos(moduloId).length === 0) {
+    limpiarErrorEquipo(moduloId, '__LEGACY__');
   }
+
+  await guardarBorrador(moduloId);
+  reemplazarTarjetaModulo(moduloId);
+  actualizarContadoresYResumen();
+  mostrarToast(`✅ Foto asignada a ${info.validatorLabel} ${equipo}.`, 'ok');
 }
 
 async function cargarFotoEnSlot(moduloId, slotId, file) {
@@ -1277,15 +1328,16 @@ async function cargarFotoEnSlot(moduloId, slotId, file) {
     slot.height = imgData.height;
     draft.estado = 'borrador';
 
-    await guardarBorrador(moduloId);
-    renderModulos();
-    actualizarContadoresYResumen();
-    if (moduloUsaValidador(moduloId) && !String(slot.equipo || '').trim()) {
-      const lbl = MODULO_MAP.get(moduloId).validatorLabel.toLowerCase();
-      mostrarToast(`✅ Foto guardada. Ahora selecciona ${lbl}.`, 'ok', 3200);
-    } else {
-      mostrarToast(`✅ Foto guardada (${imgData.width}×${imgData.height} · ~${imgData.pesoKB} KB)`, 'ok');
+    if (slot.equipo) {
+      limpiarErrorEquipo(moduloId, slot.equipo);
     }
+
+    await guardarBorrador(moduloId);
+    reemplazarTarjetaModulo(moduloId);
+    actualizarContadoresYResumen();
+
+    const etiqueta = slot.equipo ? ` de ${slot.equipo}` : '';
+    mostrarToast(`✅ Foto${etiqueta} guardada (${imgData.width}×${imgData.height} · ~${imgData.pesoKB} KB)`, 'ok');
   } catch (err) {
     mostrarToast(`❌ ${err.message || 'Error al cargar la imagen.'}`, 'err', 4000);
   }
@@ -1301,91 +1353,114 @@ async function quitarFotoSlot(moduloId, slotId) {
   slot.pesoKB = 0;
   slot.width = 0;
   slot.height = 0;
-  limpiarErrorSlot(moduloId, slotId);
   draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
 
   await guardarBorrador(moduloId);
-  renderModulos();
+  reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
 }
 
-async function agregarSlot(moduloId) {
+async function agregarSlot(moduloId, equipo = '') {
   const draft = state.borradores[moduloId];
   if (!draft) return;
-  draft.slots.push(crearSlotVacio());
+  draft.slots.push(crearSlotVacio(equipo));
   await guardarBorrador(moduloId);
-  renderModulos();
+  reemplazarTarjetaModulo(moduloId);
 }
 
 async function eliminarSlot(moduloId, slotId) {
   const draft = state.borradores[moduloId];
-  if (!draft || draft.slots.length <= 1) return;
+  if (!draft) return;
+  const slot = draft.slots.find((s) => s.id === slotId);
+  if (!slot) return;
+
+  if (moduloUsaValidador(moduloId)) {
+    const eq = String(slot.equipo || '').trim();
+    if (eq && slotsDeEquipo(draft, eq).length <= 1) return;
+  } else if (draft.slots.length <= 1) {
+    return;
+  }
+
   draft.slots = draft.slots.filter((s) => s.id !== slotId);
-  limpiarErrorSlot(moduloId, slotId);
+  if (slotsHuerfanos(moduloId).length === 0) {
+    limpiarErrorEquipo(moduloId, '__LEGACY__');
+  }
   draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
   await guardarBorrador(moduloId);
-  renderModulos();
+  reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
 }
 
 async function limpiarBorradorModulo(moduloId) {
   const draft = state.borradores[moduloId];
   if (!draft) return;
-  if (!confirm(`¿Seguro que quieres borrar las fotos y observaciones guardadas de "${draft.modulo}"?`)) {
+  if (!confirm(`¿Seguro que quieres borrar la selección, fotos y observaciones guardadas de "${draft.modulo}"?`)) {
     return;
   }
-  draft.slots = [crearSlotVacio()];
-  delete state.invalidSlots[moduloId];
+  draft.equiposSeleccionados = [];
+  draft.slots = moduloUsaValidador(moduloId) ? [] : [crearSlotVacio('')];
+  delete state.invalidEquipos[moduloId];
   draft.estado = draft.ultimoEnvio ? 'enviado' : 'vacio';
   await guardarBorrador(moduloId);
-  renderModulos();
+  reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
   mostrarToast('Borrador limpiado.', 'info');
 }
 
-function validarEquiposEnModulo(moduloId, cambiarPestanaSiFalta = false) {
+function validarEquiposParaEnvio(moduloId, cambiarPestanaSiFalta = false) {
   const info = MODULO_MAP.get(moduloId);
-  if (!info || !Array.isArray(info.validatorOptions) || info.validatorOptions.length === 0) {
-    return true;
-  }
+  if (!info || !moduloUsaValidador(moduloId)) return true;
 
   const draft = state.borradores[moduloId];
   if (!draft) return true;
 
-  const faltantes = [];
-  draft.slots.forEach((slot, idx) => {
-    if (slot.base64 && !String(slot.equipo || '').trim()) {
-      faltantes.push({ slotId: slot.id, numero: idx + 1 });
-    }
-  });
+  const huerfanos = slotsHuerfanos(moduloId).filter((s) => Boolean(s.base64));
+  const sinFoto = (draft.equiposSeleccionados || []).filter(
+    (eq) => fotosDeEquipo(draft, eq).length === 0
+  );
 
-  if (faltantes.length === 0) return true;
+  if (huerfanos.length === 0 && sinFoto.length === 0) {
+    delete state.invalidEquipos[moduloId];
+    return true;
+  }
 
-  if (!state.invalidSlots[moduloId]) state.invalidSlots[moduloId] = new Set();
-  faltantes.forEach((f) => state.invalidSlots[moduloId].add(f.slotId));
+  const errSet = new Set();
+  if (huerfanos.length > 0) errSet.add('__LEGACY__');
+  sinFoto.forEach((eq) => errSet.add(eq));
+  state.invalidEquipos[moduloId] = errSet;
 
   if (cambiarPestanaSiFalta && state.meta.activeTab !== info.tabKey) {
     state.meta.activeTab = info.tabKey;
     guardarMetaLocal();
     renderPestanas();
+    renderModulos();
+  } else {
+    reemplazarTarjetaModulo(moduloId);
   }
-  renderModulos();
 
-  const primero = faltantes[0];
-  mostrarToast(
-    `❌ Selecciona ${info.validatorLabel.toLowerCase()} en Foto ${primero.numero} de "${info.nombre}".`,
-    'err',
-    4500
-  );
-
-  requestAnimationFrame(() => {
-    const el = document.querySelector(
-      `.validator-box[data-modulo="${moduloId}"][data-slot="${primero.slotId}"]`
+  if (sinFoto.length > 0) {
+    const primero = sinFoto[0];
+    mostrarToast(
+      `⚠️ Falta foto en ${info.validatorLabel} ${primero}. Tómala, adjúntala o desmárcalo.`,
+      'err',
+      4500
     );
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  });
+    requestAnimationFrame(() => {
+      const grupos = document.querySelectorAll('.equipo-group');
+      for (const g of grupos) {
+        if (g.dataset.modulo === moduloId && g.dataset.equipo === primero) {
+          g.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          break;
+        }
+      }
+    });
+  } else {
+    mostrarToast(
+      `⚠️ Asigna ${info.validatorLabel.toLowerCase()} a la(s) foto(s) pendiente(s) antes de enviar.`,
+      'err',
+      4500
+    );
+  }
 
   return false;
 }
@@ -1397,12 +1472,19 @@ function generarPdfBorradorModulo(moduloId) {
     mostrarToast('⚠️ Agrega al menos 1 foto para generar el PDF.', 'warn');
     return;
   }
-  if (!validarEquiposEnModulo(moduloId, false)) return;
+  if (!validarEquiposParaEnvio(moduloId, false)) return;
+
+  const info = MODULO_MAP.get(moduloId);
+  const itemsOrdenados = moduloUsaValidador(moduloId)
+    ? [...fotos].sort(
+        (a, b) => info.validatorOptions.indexOf(a.equipo) - info.validatorOptions.indexOf(b.equipo)
+      )
+    : fotos;
 
   const fecha = String(state.meta.fecha || fechaLocalHoy()).trim();
   const turno = String(state.meta.turno || 'Sin turno').trim();
   const supervisor = String(state.meta.supervisor || 'Sin especificar').trim();
-  const equiposUnicos = [...new Set(fotos.map((f) => String(f.equipo || '').trim()).filter(Boolean))];
+  const equiposUnicos = [...new Set(itemsOrdenados.map((f) => String(f.equipo || '').trim()).filter(Boolean))];
   const sufijoEq = equiposUnicos.length > 0 ? `_${equiposUnicos.join('-')}` : '';
 
   prepararYMostrarPdf({
@@ -1412,7 +1494,7 @@ function generarPdfBorradorModulo(moduloId) {
     fecha,
     turno,
     supervisor,
-    items: fotos.map((f) => ({
+    items: itemsOrdenados.map((f) => ({
       area: draft.area,
       modulo: draft.modulo,
       equipo: String(f.equipo || '').trim(),
@@ -1462,6 +1544,7 @@ function verificarConfiguracionServidor() {
 }
 
 function construirGruposPayload(draft, fotos) {
+  const info = MODULO_MAP.get(draft.moduloId);
   const usaValidador = moduloUsaValidador(draft.moduloId);
 
   if (!usaValidador) {
@@ -1488,19 +1571,12 @@ function construirGruposPayload(draft, fotos) {
     ];
   }
 
-  // En Empaque agrupa por equipo para que cada fila en Sheets quede exacta
-  const mapGrupos = new Map();
-  fotos.forEach((f) => {
-    const eq = String(f.equipo || '').trim();
-    if (!mapGrupos.has(eq)) mapGrupos.set(eq, []);
-    mapGrupos.get(eq).push(f);
-  });
-
-  const grupos = [];
-  mapGrupos.forEach((lista, eq) => {
-    grupos.push({
+  const equipos = ordenarEquipos(info, fotos.map((f) => String(f.equipo || '').trim()));
+  return equipos.map((eq) => {
+    const lista = fotos.filter((f) => String(f.equipo || '').trim() === eq);
+    return {
       equipo: eq,
-      moduloEnviar: eq ? `${draft.modulo} - ${eq}` : draft.modulo,
+      moduloEnviar: `${draft.modulo} - ${eq}`,
       fotos: lista.map((f, idx) => ({
         numero: idx + 1,
         observacion: String(f.observacion || '').trim(),
@@ -1516,10 +1592,8 @@ function construirGruposPayload(draft, fotos) {
         width: f.width,
         height: f.height
       }))
-    });
+    };
   });
-
-  return grupos;
 }
 
 async function enviarPayloadAlServidor(payload) {
@@ -1614,10 +1688,12 @@ async function procesarEnvioDeModulo(moduloId) {
     }
   }
 
-  // Conservar únicamente los slots con error para nunca perder una foto
+  const usaValidador = moduloUsaValidador(moduloId);
+
   if (equiposFallidos.size === 0) {
-    draft.slots = [crearSlotVacio()];
-    delete state.invalidSlots[moduloId];
+    draft.equiposSeleccionados = [];
+    draft.slots = usaValidador ? [] : [crearSlotVacio('')];
+    delete state.invalidEquipos[moduloId];
     if (guardadasDirecto > 0) {
       draft.ultimoEnvio = {
         idEnvio: ids.length === 1 ? ids[0] : `${ids.length} registros`,
@@ -1629,12 +1705,15 @@ async function procesarEnvioDeModulo(moduloId) {
       draft.estado = 'cola';
     }
   } else {
-    draft.slots = draft.slots.filter((s) => {
-      if (!s.base64) return true;
-      const eq = moduloUsaValidador(moduloId) ? String(s.equipo || '').trim() : '';
-      return equiposFallidos.has(eq);
-    });
-    if (draft.slots.length === 0) draft.slots = [crearSlotVacio()];
+    if (usaValidador) {
+      const info = MODULO_MAP.get(moduloId);
+      draft.equiposSeleccionados = ordenarEquipos(info, [...equiposFallidos].filter(Boolean));
+      draft.slots = draft.slots.filter((s) => equiposFallidos.has(String(s.equipo || '').trim()));
+    } else {
+      draft.slots = draft.slots.filter((s) => Boolean(s.base64));
+      if (draft.slots.length === 0) draft.slots = [crearSlotVacio('')];
+    }
+
     if (guardadasDirecto > 0) {
       draft.ultimoEnvio = {
         idEnvio: ids.length === 1 ? ids[0] : `${ids.length} registros`,
@@ -1661,7 +1740,7 @@ async function enviarModulo(moduloId) {
     mostrarToast('⚠️ Agrega al menos 1 foto antes de enviar.', 'warn');
     return;
   }
-  if (!validarEquiposEnModulo(moduloId, false)) return;
+  if (!validarEquiposParaEnvio(moduloId, false)) return;
 
   state.isSending = true;
   actualizarEstadoEnvioUI();
@@ -1724,9 +1803,8 @@ async function enviarTodosLosListos() {
     return;
   }
 
-  // Validar todos los equipos antes de iniciar el envío masivo
   for (const moduloId of pendientes) {
-    if (!validarEquiposEnModulo(moduloId, true)) return;
+    if (!validarEquiposParaEnvio(moduloId, true)) return;
   }
 
   if (pendientes.length === 1) {
@@ -1868,82 +1946,266 @@ function renderCola() {
     `⚠️ ${state.cola.length} envío(s) pendiente(s) en cola`;
 }
 
-function renderValidadorSlotHtml(m, slot) {
-  if (!Array.isArray(m.validatorOptions) || m.validatorOptions.length === 0) {
-    return '';
-  }
-
-  const label = m.validatorLabel || 'Equipo';
-  const selected = String(slot.equipo || '').trim();
-  const isInvalid = slotEsInvalido(m.id, slot.id);
-
-  let boxClass = 'validator-box';
-  let statusClass = 'validator-status';
-  let statusText = '⚠️ Obligatorio';
-
-  if (selected) {
-    boxClass += ' is-selected';
-    statusClass += ' ok';
-    statusText = `✅ ${selected}`;
-  } else if (isInvalid) {
-    boxClass += ' is-invalid';
-    statusClass += ' err';
-    statusText = `❌ Falta ${label.toLowerCase()}`;
-  }
-
-  const chipsHtml = m.validatorOptions.map((opt) => {
-    const isSel = selected === opt;
-    return `
-      <button
-        type="button"
-        class="chip-btn ${isSel ? 'selected' : ''}"
-        aria-pressed="${isSel ? 'true' : 'false'}"
-        data-action="select-equipo"
-        data-modulo="${m.id}"
-        data-slot="${slot.id}"
-        data-value="${escapeHtml(opt)}"
-      >${escapeHtml(opt)}</button>
-    `;
-  }).join('');
+function renderSlotBoxHtml(m, slot, tituloSlot, canRemove) {
+  const filled = Boolean(slot.base64);
+  const previewHtml = filled
+    ? `
+      <div class="preview-wrap">
+        <img
+          src="${slot.base64}"
+          alt="${escapeHtml(tituloSlot)} de ${escapeHtml(m.nombre)}"
+          class="preview-img"
+          data-action="zoom-photo"
+          data-modulo="${m.id}"
+          data-slot="${slot.id}"
+        />
+        <div class="preview-info">
+          <span>${slot.width}×${slot.height} · ~${slot.pesoKB} KB</span>
+          <span>Toca para ampliar</span>
+        </div>
+      </div>
+    `
+    : '';
 
   return `
-    <div class="${boxClass}" data-modulo="${m.id}" data-slot="${slot.id}">
-      <div class="validator-head">
-        <span class="validator-title">Selecciona ${escapeHtml(label)} *</span>
-        <span class="${statusClass}">${escapeHtml(statusText)}</span>
+    <div class="slot-box ${filled ? 'filled' : ''}" data-modulo="${m.id}" data-slot="${slot.id}">
+      <div class="slot-top">
+        <span class="slot-label">${escapeHtml(tituloSlot)}</span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          ${filled
+            ? `<button type="button" class="btn btn-danger-ghost" data-action="clear-photo" data-modulo="${m.id}" data-slot="${slot.id}">Quitar foto</button>`
+            : ''
+          }
+          ${canRemove
+            ? `<button type="button" class="btn btn-danger-ghost" data-action="remove-slot" data-modulo="${m.id}" data-slot="${slot.id}" aria-label="Eliminar espacio">✕</button>`
+            : ''
+          }
+        </div>
       </div>
-      <div class="chip-grid" role="group" aria-label="Selector de ${escapeHtml(label)}">
-        ${chipsHtml}
+
+      ${previewHtml}
+
+      <div class="slot-actions">
+        <button type="button" class="btn btn-cam" data-action="take-photo" data-modulo="${m.id}" data-slot="${slot.id}">
+          📷 Tomar foto
+        </button>
+        <button type="button" class="btn btn-attach" data-action="attach-photo" data-modulo="${m.id}" data-slot="${slot.id}">
+          📎 Adjuntar
+        </button>
+        <input
+          type="file"
+          accept="image/*"
+          capture="environment"
+          class="file-input-hidden"
+          data-input="cam"
+          data-modulo="${m.id}"
+          data-slot="${slot.id}"
+        />
+        <input
+          type="file"
+          accept="image/*"
+          class="file-input-hidden"
+          data-input="file"
+          data-modulo="${m.id}"
+          data-slot="${slot.id}"
+        />
       </div>
+
+      <label class="obs-label">
+        Observación (${escapeHtml(tituloSlot.toLowerCase())})
+        <textarea
+          class="obs-input"
+          placeholder="Escribe alguna novedad u observación (opcional)..."
+          data-modulo="${m.id}"
+          data-slot="${slot.id}"
+        >${escapeHtml(slot.observacion || '')}</textarea>
+      </label>
     </div>
   `;
 }
 
-function renderModulos() {
-  const tab = TABS.find((t) => t.key === state.meta.activeTab) || TABS[0];
-  const container = document.getElementById('modulesContainer');
+function renderPanelEmpaqueHtml(m, draft) {
+  const seleccionados = Array.isArray(draft.equiposSeleccionados) ? draft.equiposSeleccionados : [];
+  const totalConFoto = seleccionados.filter((eq) => fotosDeEquipo(draft, eq).length > 0).length;
 
-  const html = tab.modulos.map((m) => {
-    const draft = state.borradores[m.id] || crearBorradorVacio(m.id);
-    const fotosCount = fotosListas(draft).length;
-    const faltan = fotosSinEquipo(m.id);
-    const enColaCount = state.cola.filter((c) => c.moduloId === m.id).length;
-    const hasSessionPdf = Boolean(state.lastPdfByModule[m.id]);
-    const hasErrorSet = Boolean(state.invalidSlots[m.id] && state.invalidSlots[m.id].size > 0);
+  let sumClass = 'selector-summary';
+  let sumText = '0 elegidas';
+  if (seleccionados.length > 0 && totalConFoto === seleccionados.length) {
+    sumClass += ' ok';
+    sumText = `✅ ${totalConFoto}/${seleccionados.length} con foto`;
+  } else if (seleccionados.length > 0) {
+    sumClass += ' warn';
+    sumText = `${totalConFoto}/${seleccionados.length} con foto`;
+  }
 
-    let cardClass = 'module-card';
-    let badgeClass = 'module-badge';
-    let badgeText = 'Sin foto';
+  const chipsHtml = m.validatorOptions.map((opt) => {
+    const activo = seleccionados.includes(opt);
+    const fotosEq = fotosDeEquipo(draft, opt).length;
+    const isInvalid = equipoEsInvalido(m.id, opt);
 
-    if (hasErrorSet && faltan > 0) {
+    let cls = 'chip-btn';
+    let stateSpan = '';
+    if (isInvalid) {
+      cls += ' is-invalid';
+      stateSpan = '<span class="chip-state">!</span>';
+    } else if (activo && fotosEq > 0) {
+      cls += ' ready';
+      stateSpan = `<span class="chip-state">✓</span>`;
+    } else if (activo) {
+      cls += ' selected';
+      stateSpan = `<span class="chip-state">•</span>`;
+    }
+
+    return `
+      <button
+        type="button"
+        class="${cls}"
+        aria-pressed="${activo ? 'true' : 'false'}"
+        data-action="toggle-equipo"
+        data-modulo="${m.id}"
+        data-value="${escapeHtml(opt)}"
+      ><span>${escapeHtml(opt)}</span>${stateSpan}</button>
+    `;
+  }).join('');
+
+  const selectorHtml = `
+    <div class="equipo-selector-panel">
+      <div class="selector-head">
+        <span class="selector-title">Toca ${escapeHtml(m.validatorLabelPlural)} a registrar</span>
+        <span class="${sumClass}">${escapeHtml(sumText)}</span>
+      </div>
+      <div class="chip-grid" role="group" aria-label="Selección de ${escapeHtml(m.validatorLabelPlural)}">
+        ${chipsHtml}
+      </div>
+      <div class="selector-legend">Solo aparecerán abajo los equipos que marques arriba.</div>
+    </div>
+  `;
+
+  // Bloque de seguridad por si quedó alguna foto guardada en v1.2 sin equipo asignado
+  const huerfanos = slotsHuerfanos(m.id);
+  const huerfanosHtml = huerfanos.map((slot, idx) => {
+    const opciones = m.validatorOptions
+      .map((opt) => `<option value="${escapeHtml(opt)}">${escapeHtml(opt)}</option>`)
+      .join('');
+    return `
+      <div class="equipo-group is-invalid" data-modulo="${m.id}" data-equipo="__LEGACY__">
+        <div class="equipo-group-head">
+          <div class="equipo-group-title">
+            <span class="equipo-pill">Sin asignar</span>
+            <span class="equipo-state-text">Foto guardada antes de v1.3</span>
+          </div>
+          <select class="legacy-assign-select" data-action="assign-legacy-equipo" data-modulo="${m.id}" data-slot="${slot.id}">
+            <option value="">Elegir ${escapeHtml(m.validatorLabel.toLowerCase())}...</option>
+            ${opciones}
+          </select>
+        </div>
+        <div class="equipo-group-body">
+          ${renderSlotBoxHtml(m, slot, `Foto ${idx + 1}`, true)}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  if (seleccionados.length === 0) {
+    const aviso = `
+      <div class="empty-selection-box">
+        👆 Toca arriba <strong>${escapeHtml(m.validatorLabelPlural)}</strong> que vas a reportar para habilitar la cámara y adjuntar sus fotos.
+      </div>
+    `;
+    return selectorHtml + huerfanosHtml + aviso;
+  }
+
+  const gruposHtml = seleccionados.map((eq) => {
+    const slotsEq = slotsDeEquipo(draft, eq);
+    const fotosEq = slotsEq.filter((s) => Boolean(s.base64)).length;
+    const isInvalid = equipoEsInvalido(m.id, eq);
+
+    let gCls = 'equipo-group';
+    let stText = 'Falta foto';
+    if (isInvalid) {
+      gCls += ' is-invalid';
+      stText = '❌ Toma o adjunta foto';
+    } else if (fotosEq > 0) {
+      gCls += ' has-photo';
+      stText = `✅ ${fotosEq} foto(s) lista(s)`;
+    }
+
+    const boxesHtml = slotsEq.map((slot, idx) =>
+      renderSlotBoxHtml(m, slot, `Foto ${idx + 1}`, slotsEq.length > 1)
+    ).join('');
+
+    return `
+      <div class="${gCls}" data-modulo="${m.id}" data-equipo="${escapeHtml(eq)}">
+        <div class="equipo-group-head">
+          <div class="equipo-group-title">
+            <span class="equipo-pill">${escapeHtml(m.validatorLabel)} ${escapeHtml(eq)}</span>
+            <span class="equipo-state-text">${escapeHtml(stText)}</span>
+          </div>
+          <button
+            type="button"
+            class="btn btn-danger-ghost"
+            data-action="toggle-equipo"
+            data-modulo="${m.id}"
+            data-value="${escapeHtml(eq)}"
+          >Quitar</button>
+        </div>
+        <div class="equipo-group-body">
+          ${boxesHtml}
+          <button
+            type="button"
+            class="btn btn-add-eq"
+            data-action="add-slot-equipo"
+            data-modulo="${m.id}"
+            data-equipo="${escapeHtml(eq)}"
+          >＋ Otra foto para ${escapeHtml(eq)}</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  return selectorHtml + huerfanosHtml + gruposHtml;
+}
+
+function construirTarjetaModuloHtml(tab, m) {
+  const draft = state.borradores[m.id] || crearBorradorVacio(m.id);
+  const usaVal = moduloUsaValidador(m.id);
+  const fotosCount = fotosListas(draft).length;
+  const enColaCount = state.cola.filter((c) => c.moduloId === m.id).length;
+  const hasSessionPdf = Boolean(state.lastPdfByModule[m.id]);
+  const hasErrorSet = Boolean(state.invalidEquipos[m.id] && state.invalidEquipos[m.id].size > 0);
+
+  let cardClass = 'module-card';
+  let badgeClass = 'module-badge';
+  let badgeText = 'Sin foto';
+
+  if (usaVal) {
+    const sel = Array.isArray(draft.equiposSeleccionados) ? draft.equiposSeleccionados : [];
+    const selConFoto = sel.filter((eq) => fotosDeEquipo(draft, eq).length > 0).length;
+
+    if (hasErrorSet) {
       cardClass += ' has-error';
       badgeClass += ' err';
-      badgeText = `⚠️ Falta ${m.validatorLabel.toLowerCase()}`;
-    } else if (fotosCount > 0 && faltan > 0) {
+      badgeText = '⚠️ Falta foto';
+    } else if (sel.length > 0 && selConFoto < sel.length) {
       cardClass += ' has-draft';
-      badgeClass += ' err';
-      badgeText = `⚠️ Falta ${m.validatorLabel.toLowerCase()}`;
-    } else if (fotosCount > 0) {
+      badgeClass += ' draft';
+      badgeText = `${selConFoto}/${sel.length} con foto`;
+    } else if (sel.length > 0 && selConFoto === sel.length) {
+      cardClass += ' has-draft';
+      badgeClass += ' draft';
+      badgeText = `⚠️ ${fotosCount} foto(s) local`;
+    } else if (enColaCount > 0) {
+      badgeClass += ' queue';
+      badgeText = `🟠 ${enColaCount} en cola`;
+    } else if (draft.ultimoEnvio) {
+      cardClass += ' is-sent';
+      badgeClass += ' sent';
+      badgeText = '✅ Enviado';
+    } else {
+      badgeText = 'Ninguno elegido';
+    }
+  } else {
+    if (fotosCount > 0) {
       cardClass += ' has-draft';
       badgeClass += ' draft';
       badgeText = `⚠️ ${fotosCount} foto(s) local`;
@@ -1955,159 +2217,105 @@ function renderModulos() {
       badgeClass += ' sent';
       badgeText = '✅ Enviado';
     }
+  }
 
-    const lastSentHtml = draft.ultimoEnvio
-      ? `
-        <div class="last-sent-row">
-          <div class="last-sent">Último envío: ${escapeHtml(draft.ultimoEnvio.hora)} · ${draft.ultimoEnvio.cantidadFotos} foto(s) · ${escapeHtml(draft.ultimoEnvio.idEnvio)}</div>
-          ${hasSessionPdf
-            ? `<button type="button" class="btn btn-secondary btn-sm" data-action="open-last-pdf" data-modulo="${m.id}">📄 PDF / WA</button>`
+  const lastSentHtml = draft.ultimoEnvio
+    ? `
+      <div class="last-sent-row">
+        <div class="last-sent">Último envío: ${escapeHtml(draft.ultimoEnvio.hora)} · ${draft.ultimoEnvio.cantidadFotos} foto(s) · ${escapeHtml(draft.ultimoEnvio.idEnvio)}</div>
+        ${hasSessionPdf
+          ? `<button type="button" class="btn btn-secondary btn-sm" data-action="open-last-pdf" data-modulo="${m.id}">📄 PDF / WA</button>`
+          : ''
+        }
+      </div>
+    `
+    : '';
+
+  const bodyHtml = usaVal
+    ? renderPanelEmpaqueHtml(m, draft)
+    : draft.slots.map((slot, idx) =>
+        renderSlotBoxHtml(m, slot, `Foto ${idx + 1}`, draft.slots.length > 1)
+      ).join('');
+
+  const addGlobalBtn = usaVal
+    ? ''
+    : `
+      <button type="button" class="btn btn-add" data-action="add-slot" data-modulo="${m.id}">
+        ＋ Agregar otra foto y observación
+      </button>
+    `;
+
+  const showClearBtn = tieneContenido(draft);
+
+  return `
+    <article class="${cardClass}" id="card-${m.id}">
+      <div class="module-head">
+        <div class="module-title-row">
+          <div class="module-title-group">
+            <div class="module-icon" aria-hidden="true">${tab.icon}</div>
+            <div class="module-heading-text">
+              <span class="module-eyebrow">${escapeHtml(tab.area)}</span>
+              <h2 class="module-title">${escapeHtml(m.nombre)}</h2>
+            </div>
+          </div>
+          <span class="${badgeClass}">${escapeHtml(badgeText)}</span>
+        </div>
+        ${lastSentHtml}
+      </div>
+
+      <div class="slots-list">
+        ${bodyHtml}
+      </div>
+
+      <div class="module-footer">
+        ${addGlobalBtn}
+        <div class="module-send-row">
+          <button
+            type="button"
+            class="btn btn-primary"
+            data-action="send-module"
+            data-modulo="${m.id}"
+            ${fotosCount === 0 || state.isSending ? 'disabled' : ''}
+          >
+            📤 Enviar y PDF${fotosCount > 0 ? ` (${fotosCount})` : ''}
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            data-action="draft-pdf"
+            data-modulo="${m.id}"
+            ${fotosCount === 0 || state.isSending ? 'disabled' : ''}
+          >
+            📄 PDF
+          </button>
+          ${showClearBtn
+            ? `<button type="button" class="btn btn-ghost" data-action="clear-module" data-modulo="${m.id}">Limpiar</button>`
             : ''
           }
         </div>
-      `
-      : '';
+      </div>
+    </article>
+  `;
+}
 
-    const slotsHtml = draft.slots.map((slot, idx) => {
-      const filled = Boolean(slot.base64);
-      const isInvalid = slotEsInvalido(m.id, slot.id);
-      const canRemoveSlot = draft.slots.length > 1;
-      const eqTag = slot.equipo ? `<span class="slot-eq-tag">${escapeHtml(slot.equipo)}</span>` : '';
+function renderModulos() {
+  const tab = TABS.find((t) => t.key === state.meta.activeTab) || TABS[0];
+  const container = document.getElementById('modulesContainer');
+  container.innerHTML = tab.modulos.map((m) => construirTarjetaModuloHtml(tab, m)).join('');
+}
 
-      const previewHtml = filled
-        ? `
-          <div class="preview-wrap">
-            <img
-              src="${slot.base64}"
-              alt="Foto ${idx + 1} de ${escapeHtml(m.nombre)}"
-              class="preview-img"
-              data-action="zoom-photo"
-              data-modulo="${m.id}"
-              data-slot="${slot.id}"
-            />
-            <div class="preview-info">
-              <span>${slot.width}×${slot.height} · ~${slot.pesoKB} KB</span>
-              <span>Toca para ampliar</span>
-            </div>
-          </div>
-        `
-        : '';
-
-      return `
-        <div class="slot-box ${filled ? 'filled' : ''} ${isInvalid ? 'has-error' : ''}" data-modulo="${m.id}" data-slot="${slot.id}">
-          <div class="slot-top">
-            <span class="slot-label">Foto ${idx + 1} ${eqTag}</span>
-            <div style="display:flex;gap:6px;align-items:center;">
-              ${filled
-                ? `<button type="button" class="btn btn-danger-ghost" data-action="clear-photo" data-modulo="${m.id}" data-slot="${slot.id}">Quitar foto</button>`
-                : ''
-              }
-              ${canRemoveSlot
-                ? `<button type="button" class="btn btn-danger-ghost" data-action="remove-slot" data-modulo="${m.id}" data-slot="${slot.id}" aria-label="Eliminar espacio">✕</button>`
-                : ''
-              }
-            </div>
-          </div>
-
-          ${renderValidadorSlotHtml(m, slot)}
-
-          ${previewHtml}
-
-          <div class="slot-actions">
-            <button type="button" class="btn btn-cam" data-action="take-photo" data-modulo="${m.id}" data-slot="${slot.id}">
-              📷 Tomar foto
-            </button>
-            <button type="button" class="btn btn-attach" data-action="attach-photo" data-modulo="${m.id}" data-slot="${slot.id}">
-              📎 Adjuntar
-            </button>
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              class="file-input-hidden"
-              data-input="cam"
-              data-modulo="${m.id}"
-              data-slot="${slot.id}"
-            />
-            <input
-              type="file"
-              accept="image/*"
-              class="file-input-hidden"
-              data-input="file"
-              data-modulo="${m.id}"
-              data-slot="${slot.id}"
-            />
-          </div>
-
-          <label class="obs-label">
-            Observación (foto ${idx + 1})
-            <textarea
-              class="obs-input"
-              placeholder="Escribe alguna novedad u observación (opcional)..."
-              data-modulo="${m.id}"
-              data-slot="${slot.id}"
-            >${escapeHtml(slot.observacion || '')}</textarea>
-          </label>
-        </div>
-      `;
-    }).join('');
-
-    const showClearBtn = tieneContenido(draft);
-
-    return `
-      <article class="${cardClass}" id="card-${m.id}">
-        <div class="module-head">
-          <div class="module-title-row">
-            <div class="module-title-group">
-              <div class="module-icon" aria-hidden="true">${tab.icon}</div>
-              <div class="module-heading-text">
-                <span class="module-eyebrow">${escapeHtml(tab.area)}</span>
-                <h2 class="module-title">${escapeHtml(m.nombre)}</h2>
-              </div>
-            </div>
-            <span class="${badgeClass}">${escapeHtml(badgeText)}</span>
-          </div>
-          ${lastSentHtml}
-        </div>
-
-        <div class="slots-list">
-          ${slotsHtml}
-        </div>
-
-        <div class="module-footer">
-          <button type="button" class="btn btn-add" data-action="add-slot" data-modulo="${m.id}">
-            ＋ Agregar otra foto y observación
-          </button>
-          <div class="module-send-row">
-            <button
-              type="button"
-              class="btn btn-primary"
-              data-action="send-module"
-              data-modulo="${m.id}"
-              ${fotosCount === 0 || state.isSending ? 'disabled' : ''}
-            >
-              📤 Enviar y PDF${fotosCount > 0 ? ` (${fotosCount})` : ''}
-            </button>
-            <button
-              type="button"
-              class="btn btn-secondary"
-              data-action="draft-pdf"
-              data-modulo="${m.id}"
-              ${fotosCount === 0 || state.isSending ? 'disabled' : ''}
-            >
-              📄 PDF
-            </button>
-            ${showClearBtn
-              ? `<button type="button" class="btn btn-ghost" data-action="clear-module" data-modulo="${m.id}">Limpiar</button>`
-              : ''
-            }
-          </div>
-        </div>
-      </article>
-    `;
-  }).join('');
-
-  container.innerHTML = html;
+function reemplazarTarjetaModulo(moduloId) {
+  const info = MODULO_MAP.get(moduloId);
+  if (!info || info.tabKey !== state.meta.activeTab) return;
+  const tab = TABS.find((t) => t.key === info.tabKey);
+  const existing = document.getElementById(`card-${moduloId}`);
+  if (!tab || !existing) {
+    renderModulos();
+    return;
+  }
+  const tpl = document.createElement('template');
+  tpl.innerHTML = construirTarjetaModuloHtml(tab, info).trim();
+  existing.replaceWith(tpl.content.firstElementChild);
 }
 
 function actualizarContadoresYResumen() {
