@@ -2,252 +2,188 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Generar Íconos PNG · AUTOCONTROL</title>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 20px 14px 40px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-      background: #F4F7FB;
-      color: #1B2A3B;
-    }
-    .wrap {
-      max-width: 720px;
-      margin: 0 auto;
-    }
-    h1 {
-      margin: 0 0 6px;
-      color: #003B71;
-      font-size: 1.4rem;
-    }
-    p.lead {
-      margin: 0 0 18px;
-      color: #475569;
-      font-size: 0.92rem;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 14px;
-    }
-    .card {
-      background: #FFFFFF;
-      border: 1.5px solid #C5D9EC;
-      border-radius: 14px;
-      padding: 14px;
-      text-align: center;
-      box-shadow: 0 3px 12px rgba(0, 59, 113, 0.08);
-    }
-    canvas {
-      width: 150px;
-      height: 150px;
-      border-radius: 16px;
-      border: 1px solid #CBD5E1;
-      background: #003B71;
-      display: block;
-      margin: 0 auto 10px;
-    }
-    canvas.round {
-      border-radius: 50%;
-    }
-    .name {
-      font-weight: 800;
-      color: #003B71;
-      font-size: 0.92rem;
-    }
-    .desc {
-      font-size: 0.78rem;
-      color: #5A6B7D;
-      margin: 4px 0 10px;
-    }
-    button {
-      width: 100%;
-      border: none;
-      border-radius: 10px;
-      padding: 10px 12px;
-      background: #003B71;
-      color: #FFFFFF;
-      font-weight: 700;
-      font-size: 0.86rem;
-      cursor: pointer;
-    }
-    button:hover { background: #002850; }
-    .all-btn {
-      margin-bottom: 16px;
-      background: #16A34A;
-    }
-    .all-btn:hover { background: #15803D; }
-    .note {
-      margin-top: 18px;
-      background: #E6F0FA;
-      border: 1px solid #C5D9EC;
-      border-radius: 12px;
-      padding: 12px 14px;
-      font-size: 0.84rem;
-      color: #002850;
-    }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#003B71" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="AUTOCONTROL" />
+  <title>AUTOCONTROL · Empresas Polar</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <div class="wrap">
-    <h1>Generador de íconos PNG · AUTOCONTROL</h1>
-    <p class="lead">
-      Descarga los 4 archivos PNG y súbelos a la raíz de tu repositorio en GitHub (junto a <code>index.html</code> y <code>manifest.json</code>) para que el ícono se instale bien en Android y iPhone.
-    </p>
-    <button type="button" class="all-btn" id="btnAll">⬇️ Descargar los 4 archivos PNG</button>
-    <div class="grid" id="grid"></div>
-    <div class="note">
-      <strong>Nota:</strong> después de subir los 4 PNG a GitHub, espera 1–2 minutos, elimina el acceso directo viejo de tu teléfono si lo tenías, recarga la página de la app con conexión y pulsa <strong>📲 Instalar</strong>.
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="42" height="42">
+            <rect width="64" height="64" rx="14" fill="#FFFFFF"/>
+            <path d="M14 23h7l3.5-5h15L43 23h7c3.3 0 6 2.7 6 6v16c0 3.3-2.7 6-6 6H14c-3.3 0-6-2.7-6-6V29c0-3.3 2.7-6 6-6z" fill="#003B71"/>
+            <circle cx="32" cy="36" r="10" fill="#FFFFFF"/>
+            <path d="M27.5 36.2l3.1 3.1 6-6.6" fill="none" stroke="#16A34A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1>AUTOCONTROL</h1>
+            <span class="version-badge" id="versionBadge">v1.1</span>
+          </div>
+          <p class="brand-subtitle">Empresas Polar · Registro fotográfico</p>
+        </div>
+      </div>
+
+      <div class="status-pills">
+        <span class="pill pill-net" id="netStatus">🟢 En línea</span>
+        <span class="pill pill-save" id="saveStatus">💾 Guardado</span>
+        <button type="button" class="pill pill-btn hidden" id="btnLastPdf">📄 Último PDF</button>
+        <button type="button" class="pill pill-install hidden" id="btnInstallApp">📲 Instalar</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Datos generales del turno -->
+    <section class="meta-card" aria-label="Datos del turno">
+      <div class="meta-grid">
+        <label class="field">
+          <span>Fecha</span>
+          <input type="date" id="inputFecha" required />
+        </label>
+        <label class="field">
+          <span>Turno</span>
+          <select id="inputTurno" required>
+            <option value="">Seleccionar...</option>
+            <option value="6-18">6-18</option>
+            <option value="18-6">18-6</option>
+          </select>
+        </label>
+        <label class="field field-wide">
+          <span>Nombre del supervisor</span>
+          <input
+            type="text"
+            id="inputSupervisor"
+            placeholder="Ej: Juan Pérez"
+            autocomplete="name"
+            required
+          />
+        </label>
+      </div>
+      <div class="meta-hint">
+        Tus fotos y observaciones se guardan automáticamente en este teléfono. Puedes enviar 1 solo autocontrol o varios a la vez: cada envío queda en Sheets y te genera el PDF para WhatsApp.
+      </div>
+    </section>
+
+    <!-- Banner de cola offline -->
+    <section class="queue-banner hidden" id="queueBanner" aria-live="polite">
+      <div class="queue-text">
+        <strong id="queueTitle">⚠️ 0 envío(s) pendiente(s) en cola</strong>
+        <span id="queueSub">Se enviarán al recuperar conexión o al pulsar reintentar.</span>
+      </div>
+      <button type="button" class="btn btn-warning btn-sm" id="btnRetryQueue">
+        Reintentar ahora
+      </button>
+    </section>
+
+    <!-- Pestañas principales -->
+    <nav class="tabs" role="tablist" aria-label="Áreas de autocontrol">
+      <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="fabrica">
+        <span class="tab-label">Fábrica</span>
+        <span class="tab-count" id="count-fabrica">0</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="empaque">
+        <span class="tab-label">Empaque</span>
+        <span class="tab-count" id="count-empaque">0</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="recepcion">
+        <span class="tab-label">Recepción</span>
+        <span class="tab-count" id="count-recepcion">0</span>
+      </button>
+    </nav>
+
+    <!-- Contenido dinámico de tarjetas -->
+    <section id="modulesContainer" class="modules-list" aria-live="polite"></section>
+  </main>
+
+  <!-- Barra inferior fija de envío masivo -->
+  <div class="bottom-bar">
+    <div class="bottom-bar-inner">
+      <div class="bottom-summary">
+        <strong id="readySummary">0 autocontroles con foto</strong>
+        <span id="photoSummary">0 foto(s) lista(s) para enviar</span>
+      </div>
+      <button type="button" class="btn btn-primary" id="btnSendAll" disabled>
+        📤 Enviar y PDF
+      </button>
     </div>
   </div>
 
-  <script>
-    const ICONS = [
-      { file: 'icon-192.png', size: 192, maskable: false, radius: 36, desc: 'Android / Chrome (192×192, any)' },
-      { file: 'icon-512.png', size: 512, maskable: false, radius: 96, desc: 'Android / Splash (512×512, any)' },
-      { file: 'icon-maskable-512.png', size: 512, maskable: true, radius: 0, desc: 'Android ícono redondo/adaptativo (512×512)' },
-      { file: 'apple-touch-icon.png', size: 180, maskable: false, radius: 0, desc: 'iPhone / iPad pantalla de inicio (180×180)' }
-    ];
+  <!-- Pie de página con créditos -->
+  <footer class="app-footer">
+    <p class="credits-title">Créditos del proyecto</p>
+    <p class="credits-names">
+      Christian Silva · Rober Aparicio · Evelia Colmenarez · Rafael Torres · Carlos Betancourd
+    </p>
+    <p class="credits-meta">
+      Empresas Polar · Base de datos en Google Sheets · Retención automática: 180 días
+    </p>
+  </footer>
 
-    function roundRect(ctx, x, y, w, h, r) {
-      const rr = Math.min(r, w / 2, h / 2);
-      ctx.beginPath();
-      ctx.moveTo(x + rr, y);
-      ctx.arcTo(x + w, y, x + w, y + h, rr);
-      ctx.arcTo(x + w, y + h, x, y + h, rr);
-      ctx.arcTo(x, y + h, x, y, rr);
-      ctx.arcTo(x, y, x + w, y, rr);
-      ctx.closePath();
-    }
+  <!-- Modal de PDF listo y WhatsApp -->
+  <div class="modal-backdrop hidden" id="pdfModal" role="dialog" aria-modal="true" aria-labelledby="pdfModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h3 id="pdfModalTitle">📄 PDF listo para compartir</h3>
+          <p id="pdfModalStatus" class="modal-status"></p>
+        </div>
+        <button type="button" class="modal-close" id="pdfModalClose" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="pdf-info-box">
+          <div class="pdf-filename" id="pdfFileName">AUTOCONTROL.pdf</div>
+          <div class="pdf-meta" id="pdfFileMeta"></div>
+        </div>
+        <button type="button" class="btn btn-whatsapp btn-block" id="btnSharePdfWa">
+          🟢 Compartir PDF por WhatsApp
+        </button>
+        <button type="button" class="btn btn-primary btn-block" id="btnDownloadPdf">
+          ⬇️ Descargar PDF
+        </button>
+        <button type="button" class="btn btn-secondary btn-block" id="btnShareTextWa">
+          💬 Enviar solo texto a WhatsApp
+        </button>
+        <p class="modal-tip" id="pdfShareTip">
+          Al pulsar <strong>Compartir PDF por WhatsApp</strong> se abrirá el menú de tu teléfono con el archivo PDF adjunto. Elige WhatsApp y tu grupo o contacto.
+        </p>
+      </div>
+    </div>
+  </div>
 
-    function drawIcon(canvas, size, maskable, radiusPx) {
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, size, size);
+  <!-- Modal guía de instalación manual (iPhone / Android) -->
+  <div class="modal-backdrop hidden" id="installModal" role="dialog" aria-modal="true" aria-labelledby="installModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="installModalTitle">📲 Instalar AUTOCONTROL</h3>
+        <button type="button" class="modal-close" id="installModalClose" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="modal-body" id="installModalBody"></div>
+    </div>
+  </div>
 
-      const s = size / 512;
-      const grad = ctx.createLinearGradient(0, 0, size, size);
-      grad.addColorStop(0, '#005CA9');
-      grad.addColorStop(1, '#003B71');
+  <!-- Visor de foto ampliada -->
+  <div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true" aria-label="Vista previa de foto">
+    <button type="button" class="lightbox-close" id="lightboxClose" aria-label="Cerrar">✕</button>
+    <img id="lightboxImg" alt="Foto ampliada de autocontrol" />
+    <p id="lightboxCaption"></p>
+  </div>
 
-      ctx.save();
-      if (radiusPx > 0) {
-        roundRect(ctx, 0, 0, size, size, radiusPx * s);
-        ctx.clip();
-      }
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, size, size);
+  <!-- Notificaciones toast -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
-      // Si es maskable, escala el arte al 72% dentro de la zona segura circular
-      if (maskable) {
-        ctx.translate(size / 2, size / 2);
-        ctx.scale(0.72, 0.72);
-        ctx.translate(-size / 2, -size / 2);
-      }
-
-      // Aro superior
-      ctx.beginPath();
-      ctx.arc(256 * s, 212 * s, 108 * s, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(230, 240, 250, 0.96)';
-      ctx.lineWidth = 18 * s;
-      ctx.stroke();
-
-      // Cuerpo de cámara
-      ctx.fillStyle = '#FFFFFF';
-      roundRect(ctx, 154 * s, 194 * s, 204 * s, 112 * s, 26 * s);
-      ctx.fill();
-
-      // Visor superior de la cámara
-      ctx.beginPath();
-      ctx.moveTo(206 * s, 196 * s);
-      ctx.lineTo(222 * s, 170 * s);
-      ctx.lineTo(290 * s, 170 * s);
-      ctx.lineTo(306 * s, 196 * s);
-      ctx.closePath();
-      ctx.fill();
-
-      // Lente
-      ctx.beginPath();
-      ctx.arc(256 * s, 248 * s, 35 * s, 0, Math.PI * 2);
-      ctx.fillStyle = '#003B71';
-      ctx.fill();
-
-      // Check verde dentro del lente
-      ctx.beginPath();
-      ctx.moveTo(240 * s, 248 * s);
-      ctx.lineTo(251 * s, 259 * s);
-      ctx.lineTo(273 * s, 235 * s);
-      ctx.strokeStyle = '#34D399';
-      ctx.lineWidth = 9.5 * s;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-
-      // Franja blanca AUTOCONTROL (sin "CONTROL DE CALIDAD")
-      ctx.fillStyle = '#FFFFFF';
-      roundRect(ctx, 42 * s, 354 * s, 428 * s, 90 * s, 22 * s);
-      ctx.fill();
-
-      ctx.fillStyle = '#003B71';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.font = `800 ${45 * s}px Arial, Helvetica, sans-serif`;
-      ctx.fillText('AUTOCONTROL', 256 * s, 401 * s);
-
-      ctx.restore();
-    }
-
-    function downloadCanvas(canvas, fileName) {
-      canvas.toBlob((blob) => {
-        if (!blob) return;
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = fileName;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1500);
-      }, 'image/png');
-    }
-
-    const grid = document.getElementById('grid');
-    const rendered = [];
-
-    ICONS.forEach((cfg) => {
-      const card = document.createElement('div');
-      card.className = 'card';
-
-      const canvas = document.createElement('canvas');
-      if (cfg.maskable) canvas.className = 'round';
-      drawIcon(canvas, cfg.size, cfg.maskable, cfg.radius);
-
-      const title = document.createElement('div');
-      title.className = 'name';
-      title.textContent = cfg.file;
-
-      const desc = document.createElement('div');
-      desc.className = 'desc';
-      desc.textContent = cfg.desc;
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = 'Descargar PNG';
-      btn.addEventListener('click', () => downloadCanvas(canvas, cfg.file));
-
-      card.append(canvas, title, desc, btn);
-      grid.appendChild(card);
-      rendered.push({ canvas, file: cfg.file });
-    });
-
-    document.getElementById('btnAll').addEventListener('click', () => {
-      rendered.forEach((item, idx) => {
-        setTimeout(() => downloadCanvas(item.canvas, item.file), idx * 350);
-      });
-    });
-  </script>
+  <script src="./app.js"></script>
 </body>
 </html>
