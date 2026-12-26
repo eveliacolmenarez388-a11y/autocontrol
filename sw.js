@@ -1,4 +1,4 @@
-const CACHE_NAME = 'autocontrol-polar-v1.1.0';
+const CACHE_NAME = 'autocontrol-polar-v1.2.0';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -44,7 +44,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Nunca cachear peticiones hacia Google Apps Script / Drive
+  // No cachear peticiones hacia Google Apps Script / Drive
   if (url.origin !== self.location.origin) return;
 
   // Network-First con respaldo en caché para abrir offline
