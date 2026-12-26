@@ -1,5 +1,5 @@
-const CACHE_NAME = 'autocontrol-polar-v1.0.0';
-const STATIC_ASSETS = [
+const CACHE_NAME = 'autocontrol-polar-v1.1.0';
+const CORE_ASSETS = [
   './',
   './index.html',
   './style.css',
@@ -7,10 +7,20 @@ const STATIC_ASSETS = [
   './manifest.json',
   './icon.svg'
 ];
+const OPTIONAL_ASSETS = [
+  './icon-192.png',
+  './icon-512.png',
+  './icon-maskable-512.png',
+  './apple-touch-icon.png',
+  './generar-iconos.html'
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await Promise.allSettled(CORE_ASSETS.map((url) => cache.add(url)));
+      await Promise.allSettled(OPTIONAL_ASSETS.map((url) => cache.add(url)));
+    })
   );
   self.skipWaiting();
 });
@@ -37,7 +47,7 @@ self.addEventListener('fetch', (event) => {
   // Nunca cachear peticiones hacia Google Apps Script / Drive
   if (url.origin !== self.location.origin) return;
 
-  // Estrategia Network-First con respaldo en caché para funcionar offline
+  // Network-First con respaldo en caché para abrir offline
   event.respondWith(
     fetch(req)
       .then((res) => {
