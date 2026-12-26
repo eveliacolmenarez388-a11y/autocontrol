@@ -3,12 +3,12 @@
  *  FRONTEND PWA: AUTOCONTROL (Empresas Polar)
  *  Créditos: Christian Silva, Rober Aparicio,
  *            Evelia Colmenarez, Rafael Torres y Carlos Betancourd
- *  Versión: 1.0 (Diciembre 2026)
+ *  Versión: 1.1 (Diciembre 2026) — PDF local + WhatsApp + Instalador PWA
  * ============================================================
  */
 
 const CONFIG = {
-  APP_VERSION: 'v1.0',
+  APP_VERSION: 'v1.1',
   SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbw6AuJCfQLZJ85Sl88c1AbTPTbELa1zxfXcqXRBXmIkW5gq5-2oTK6FZXabTwFVzV0/exec',
   MAX_IMAGE_SIDE: 1280,   // Resolución óptima para leer formatos y pesar poco
   JPEG_QUALITY: 0.72,     // Peso típico resultante: ~100–220 KB por foto
@@ -58,6 +58,7 @@ TABS.forEach((tab) => {
 
 let db = null;
 let saveObsTimer = null;
+let deferredInstallPrompt = null;
 
 const state = {
   meta: {
@@ -68,7 +69,9 @@ const state = {
   },
   borradores: {},
   cola: [],
-  isSending: false
+  isSending: false,
+  lastPdf: null,          // { blob, fileName, whatsappText, statusText, pages, sizeKB }
+  lastPdfByModule: {}     // moduloId -> mismo objeto (sesión actual)
 };
 
 /* ================= INICIALIZACIÓN ================= */
@@ -76,6 +79,7 @@ const state = {
 document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('versionBadge').textContent = CONFIG.APP_VERSION;
   registrarServiceWorker();
+  configurarInstaladorPWA();
   solicitarPersistenciaAlmacenamiento();
 
   cargarMetaLocal();
@@ -106,6 +110,85 @@ function solicitarPersistenciaAlmacenamiento() {
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().catch(() => {});
   }
+}
+
+/* ================= INSTALADOR PWA (Android / iOS) ================= */
+
+function estaInstaladaComoApp() {
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.navigator.standalone === true
+  );
+}
+
+function configurarInstaladorPWA() {
+  const btn = document.getElementById('btnInstallApp');
+  if (!btn) return;
+
+  if (estaInstaladaComoApp()) {
+    btn.classList.add('hidden');
+    return;
+  }
+
+  // Mostrar el botón siempre que no esté instalada para dar acceso a la guía manual
+  btn.classList.remove('hidden');
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    btn.classList.remove('hidden');
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    btn.classList.add('hidden');
+    mostrarToast('✅ AUTOCONTROL instalada en tu pantalla de inicio.', 'ok', 3500);
+  });
+
+  btn.addEventListener('click', async () => {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      const result = await deferredInstallPrompt.userChoice.catch(() => ({ outcome: 'dismissed' }));
+      if (result.outcome === 'accepted') {
+        btn.classList.add('hidden');
+      }
+      deferredInstallPrompt = null;
+      return;
+    }
+    abrirGuiaInstalacion();
+  });
+}
+
+function abrirGuiaInstalacion() {
+  const ua = navigator.userAgent || '';
+  const isIOS = /iPad|iPhone|iPod/.test(ua);
+  const body = document.getElementById('installModalBody');
+
+  if (isIOS) {
+    body.innerHTML = `
+      <ol class="install-steps">
+        <li>Abre esta página en <strong>Safari</strong>.</li>
+        <li>Toca el botón <strong>Compartir</strong> (cuadro con flecha hacia arriba).</li>
+        <li>Elige <strong>Agregar a pantalla de inicio</strong> y pulsa <strong>Agregar</strong>.</li>
+      </ol>
+      <p class="modal-tip">Si el ícono sale genérico, asegúrate de haber subido <code>apple-touch-icon.png</code> a tu repositorio en GitHub.</p>
+    `;
+  } else {
+    body.innerHTML = `
+      <ol class="install-steps">
+        <li>Abre esta página en <strong>Google Chrome</strong> (o Edge).</li>
+        <li>Toca el menú <strong>⋮</strong> (arriba a la derecha).</li>
+        <li>Selecciona <strong>Instalar aplicación</strong> o <strong>Agregar a pantalla principal</strong>.</li>
+      </ol>
+      <p class="modal-tip">Para que Chrome habilite el ícono oficial, confirma que subiste <code>icon-192.png</code>, <code>icon-512.png</code> e <code>icon-maskable-512.png</code> a la raíz de GitHub.</p>
+    `;
+  }
+
+  document.getElementById('installModal').classList.remove('hidden');
+}
+
+function cerrarGuiaInstalacion() {
+  document.getElementById('installModal').classList.add('hidden');
 }
 
 /* ================= UTILIDADES ================= */
@@ -142,6 +225,14 @@ function generarIdEnvio() {
   return `AC-${sello}-${sufijo}`;
 }
 
+function limpiarParaArchivo(texto) {
+  return String(texto || 'autocontrol')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
 function escapeHtml(txt) {
   return String(txt === undefined || txt === null ? '' : txt)
     .replace(/&/g, '&amp;')
@@ -170,7 +261,7 @@ function crearBorradorVacio(moduloId) {
     area: info ? info.area : '',
     modulo: info ? info.nombre : moduloId,
     slots: [crearSlotVacio()],
-    estado: 'vacio', // vacio | borrador | cola | enviado
+    estado: 'vacio',
     ultimoEnvio: null,
     actualizadoEn: Date.now()
   };
@@ -370,6 +461,472 @@ function comprimirImagen(file) {
   });
 }
 
+/* ================= GENERADOR PDF 1.4 PURO (OFFLINE, SIN DEPENDENCIAS) ================= */
+
+function dataUrlToBytes(dataUrl) {
+  const parts = String(dataUrl || '').split(',');
+  const b64 = parts.length > 1 ? parts[1] : parts[0];
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function readJpegSize(bytes) {
+  let i = 2;
+  while (i + 9 < bytes.length) {
+    if (bytes[i] !== 0xFF) { i++; continue; }
+    const marker = bytes[i + 1];
+    if (marker === 0xFF) { i++; continue; }
+    if (marker === 0xD8 || marker === 0xD9 || marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+      i += 2;
+      continue;
+    }
+    const len = (bytes[i + 2] << 8) | bytes[i + 3];
+    if (len < 2) break;
+    if (marker === 0xC0 || marker === 0xC1 || marker === 0xC2) {
+      const h = (bytes[i + 5] << 8) | bytes[i + 6];
+      const w = (bytes[i + 7] << 8) | bytes[i + 8];
+      if (w > 0 && h > 0) return { width: w, height: h };
+    }
+    i += 2 + len;
+  }
+  return null;
+}
+
+function toWinAnsiEscaped(str) {
+  const map = {
+    0x2013: 0x96, // –
+    0x2014: 0x97, // —
+    0x2018: 0x91, // ‘
+    0x2019: 0x92, // ’
+    0x201C: 0x93, // “
+    0x201D: 0x94, // ”
+    0x2022: 0x95, // •
+    0x2026: 0x85, // …
+    0x00A0: 0x20  // NBSP
+  };
+  let out = '';
+  const clean = String(str || '').replace(/[\r\n\t]+/g, ' ');
+  for (let i = 0; i < clean.length; i++) {
+    let code = clean.charCodeAt(i);
+    if (code >= 0xD800 && code <= 0xDBFF) { i++; continue; } // omitir emojis
+    if (map[code] !== undefined) code = map[code];
+    if (code === 0x5C) {
+      out += '\\\\';
+    } else if (code === 0x28) {
+      out += '\\(';
+    } else if (code === 0x29) {
+      out += '\\)';
+    } else if (code >= 0x20 && code <= 0x7E) {
+      out += String.fromCharCode(code);
+    } else if (code >= 0x80 && code <= 0xFF) {
+      out += '\\' + code.toString(8).padStart(3, '0');
+    }
+  }
+  return out;
+}
+
+function wrapText(text, maxChars, maxLines) {
+  const paragraphs = String(text || '').replace(/\r/g, '').split('\n');
+  const lines = [];
+
+  for (const para of paragraphs) {
+    const words = para.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      if (lines.length > 0 && lines.length < maxLines) lines.push('');
+      continue;
+    }
+    let current = '';
+    for (const w of words) {
+      if (w.length > maxChars) {
+        if (current) {
+          lines.push(current);
+          current = '';
+        }
+        let chunk = w;
+        while (chunk.length > maxChars) {
+          lines.push(chunk.slice(0, maxChars - 1) + '-');
+          chunk = chunk.slice(maxChars - 1);
+        }
+        current = chunk;
+        continue;
+      }
+      const candidate = current ? current + ' ' + w : w;
+      if (candidate.length <= maxChars) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = w;
+      }
+    }
+    if (current) lines.push(current);
+  }
+
+  if (lines.length > maxLines) {
+    const sliced = lines.slice(0, maxLines);
+    const last = sliced[maxLines - 1];
+    sliced[maxLines - 1] = last.length > maxChars - 3
+      ? last.slice(0, maxChars - 3) + '...'
+      : last + '...';
+    return sliced;
+  }
+  return lines;
+}
+
+function asciiBytes(str) {
+  const u8 = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i++) {
+    u8[i] = str.charCodeAt(i) & 0x7F;
+  }
+  return u8;
+}
+
+function pdfCirclePath(cx, cy, r) {
+  const k = 0.5522847 * r;
+  return [
+    `${(cx + r).toFixed(2)} ${cy.toFixed(2)} m`,
+    `${(cx + r).toFixed(2)} ${(cy + k).toFixed(2)} ${(cx + k).toFixed(2)} ${(cy + r).toFixed(2)} ${cx.toFixed(2)} ${(cy + r).toFixed(2)} c`,
+    `${(cx - k).toFixed(2)} ${(cy + r).toFixed(2)} ${(cx - r).toFixed(2)} ${(cy + k).toFixed(2)} ${(cx - r).toFixed(2)} ${cy.toFixed(2)} c`,
+    `${(cx - r).toFixed(2)} ${(cy - k).toFixed(2)} ${(cx - k).toFixed(2)} ${(cy - r).toFixed(2)} ${cx.toFixed(2)} ${(cy - r).toFixed(2)} c`,
+    `${(cx + k).toFixed(2)} ${(cy - r).toFixed(2)} ${(cx + r).toFixed(2)} ${(cy - k).toFixed(2)} ${(cx + r).toFixed(2)} ${cy.toFixed(2)} c`
+  ].join('\n');
+}
+
+function generarPdfBlob(report) {
+  const items = report.items || [];
+  if (items.length === 0) {
+    throw new Error('No hay fotos para generar el PDF.');
+  }
+
+  // Objetos base: 1=Catalog, 2=Pages, 3=Helvetica, 4=Helvetica-Bold
+  const totalPages = items.length;
+  const pageIds = [];
+  const objDefs = []; // { parts: Uint8Array[] }
+
+  // Reservamos posiciones 1..4
+  objDefs.push(null, null, null, null);
+
+  let nextId = 5;
+
+  const pdfText = (fontKey, size, x, y, text) =>
+    `BT /${fontKey} ${size} Tf ${x.toFixed(2)} ${y.toFixed(2)} Td (${toWinAnsiEscaped(text)}) Tj ET\n`;
+
+  items.forEach((item, idx) => {
+    const jpegBytes = dataUrlToBytes(item.base64);
+    const dims = readJpegSize(jpegBytes) || {
+      width: Number(item.width) || 1280,
+      height: Number(item.height) || 960
+    };
+
+    const imgId = nextId++;
+    const contentId = nextId++;
+    const pageId = nextId++;
+    pageIds.push(pageId);
+
+    // Construir stream de contenido (Tamaño Carta: 612 × 792 pt)
+    let c = '';
+
+    // Cabecera corporativa Empresas Polar (#003B71 + franja #005CA9)
+    c += '0.000 0.231 0.443 rg 0 718 612 74 re f\n';
+    c += '0.000 0.361 0.663 rg 0 714 612 4 re f\n';
+
+    // Logo vectorial AUTOCONTROL
+    c += '1 1 1 rg 32 732 42 42 re f\n';
+    c += '0.000 0.231 0.443 rg 40 744 26 16 re f\n';
+    c += '0.000 0.231 0.443 rg 47 760 12 4 re f\n';
+    c += '1 1 1 rg\n' + pdfCirclePath(53, 752, 5.2) + '\nf\n';
+    c += '0.086 0.639 0.290 RG 1.8 w 1 J 1 j 49.8 752 m 52.0 749.8 l 56.2 754.2 l S\n';
+
+    // Títulos de cabecera
+    c += '1 1 1 rg\n';
+    c += pdfText('F2', 20, 86, 755, 'AUTOCONTROL');
+    c += '0.800 0.878 0.961 rg\n';
+    c += pdfText('F1', 10, 86, 738, 'Empresas Polar · Registro fotográfico');
+
+    // Datos de control en derecha de cabecera
+    c += '1 1 1 rg\n';
+    c += pdfText('F2', 8, 396, 759, 'ID: ' + (report.idEnvio || 'BORRADOR'));
+    c += '0.859 0.918 0.996 rg\n';
+    c += pdfText('F1', 8, 396, 744, 'Estado: ' + (report.estadoTexto || 'Registrado'));
+    c += pdfText('F1', 7.5, 396, 731, 'Generado: ' + (report.fechaHoraGen || ''));
+
+    // Tarjeta de metadatos
+    c += '0.902 0.941 0.980 rg 0.773 0.851 0.925 RG 1 w 32 612 548 88 re B\n';
+    c += '0.773 0.851 0.925 RG 0.8 w 44 656 m 568 656 l S\n';
+
+    c += '0.000 0.231 0.443 rg\n';
+    c += pdfText('F2', 7.5, 44, 684, 'FECHA');
+    c += pdfText('F2', 7.5, 148, 684, 'TURNO');
+    c += pdfText('F2', 7.5, 224, 684, 'SUPERVISOR');
+    c += pdfText('F2', 7.5, 456, 684, 'ÁREA');
+    c += pdfText('F2', 7.5, 44, 642, 'MÓDULO DE AUTOCONTROL');
+    c += pdfText('F2', 7.5, 488, 642, 'FOTO');
+
+    c += '0.106 0.165 0.231 rg\n';
+    c += pdfText('F1', 10.5, 44, 668, report.fecha || 'Sin fecha');
+    c += pdfText('F1', 10.5, 148, 668, report.turno || 'Sin turno');
+    const supLine = wrapText(report.supervisor || 'Sin especificar', 36, 1)[0] || '';
+    c += pdfText('F1', 10.5, 224, 668, supLine);
+    c += pdfText('F1', 10.5, 456, 668, item.area || '');
+
+    const modLines = wrapText(item.modulo || '', 68, 2);
+    if (modLines.length === 1) {
+      c += pdfText('F2', 11, 44, 626, modLines[0]);
+    } else {
+      c += pdfText('F2', 9.5, 44, 629, modLines[0]);
+      c += pdfText('F2', 9.5, 44, 618, modLines[1]);
+    }
+    c += pdfText('F2', 11, 488, 626, `${idx + 1} de ${totalPages}`);
+
+    // Marco y foto optimizada (manteniendo proporción)
+    c += '1 1 1 rg 0.773 0.851 0.925 RG 1 w 32 154 548 446 re B\n';
+    const maxW = 532;
+    const maxH = 430;
+    const scale = Math.min(maxW / dims.width, maxH / dims.height);
+    const drawW = dims.width * scale;
+    const drawH = dims.height * scale;
+    const drawX = 32 + (548 - drawW) / 2;
+    const drawY = 154 + (446 - drawH) / 2;
+    c += `q ${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${drawX.toFixed(2)} ${drawY.toFixed(2)} cm /Im${idx} Do Q\n`;
+
+    // Cuadro de observación
+    c += '0.980 0.988 1.000 rg 0.773 0.851 0.925 RG 1 w 32 52 548 90 re B\n';
+    c += '0.000 0.231 0.443 rg\n';
+    c += pdfText('F2', 8.5, 44, 126, 'OBSERVACIÓN:');
+
+    const obsTexto = String(item.observacion || '').trim();
+    if (obsTexto) {
+      c += '0.106 0.165 0.231 rg\n';
+      const obsLines = wrapText(obsTexto, 92, 5);
+      obsLines.forEach((line, li) => {
+        c += pdfText('F1', 9.5, 44, 110 - li * 12.5, line);
+      });
+    } else {
+      c += '0.353 0.420 0.490 rg\n';
+      c += pdfText('F1', 9.5, 44, 109, 'Sin observaciones registradas.');
+    }
+
+    // Pie de página con créditos
+    c += '0.773 0.851 0.925 RG 0.8 w 32 42 m 580 42 l S\n';
+    c += '0.353 0.420 0.490 rg\n';
+    c += pdfText(
+      'F1',
+      6.9,
+      32,
+      28,
+      'Créditos: Christian Silva, Rober Aparicio, Evelia Colmenarez, Rafael Torres y Carlos Betancourd'
+    );
+    c += '0.000 0.231 0.443 rg\n';
+    c += pdfText('F2', 7.5, 518, 28, `Página ${idx + 1} / ${totalPages}`);
+
+    const contentBytes = asciiBytes(c);
+
+    // Objeto XObject Imagen JPEG
+    objDefs[imgId - 1] = {
+      parts: [
+        asciiBytes(
+          `<< /Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} ` +
+          `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`
+        ),
+        jpegBytes,
+        asciiBytes('\nendstream\n')
+      ]
+    };
+
+    // Objeto Contenido de página
+    objDefs[contentId - 1] = {
+      parts: [
+        asciiBytes(`<< /Length ${contentBytes.length} >>\nstream\n`),
+        contentBytes,
+        asciiBytes('\nendstream\n')
+      ]
+    };
+
+    // Objeto Página
+    objDefs[pageId - 1] = {
+      parts: [
+        asciiBytes(
+          `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ` +
+          `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Im${idx} ${imgId} 0 R >> >> ` +
+          `/Contents ${contentId} 0 R >>\n`
+        )
+      ]
+    };
+  });
+
+  // Llenar objetos base 1..4
+  objDefs[0] = { parts: [asciiBytes('<< /Type /Catalog /Pages 2 0 R >>\n')] };
+  objDefs[1] = {
+    parts: [asciiBytes(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>\n`)]
+  };
+  objDefs[2] = {
+    parts: [asciiBytes('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\n')]
+  };
+  objDefs[3] = {
+    parts: [asciiBytes('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\n')]
+  };
+
+  // Ensamblar archivo binario con offsets exactos para xref
+  const chunks = [];
+  let bytePos = 0;
+  const push = (u8) => {
+    chunks.push(u8);
+    bytePos += u8.length;
+  };
+
+  push(asciiBytes('%PDF-1.4\n'));
+  push(new Uint8Array([0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A]));
+
+  const offsets = new Array(objDefs.length + 1).fill(0);
+  for (let i = 0; i < objDefs.length; i++) {
+    const id = i + 1;
+    offsets[id] = bytePos;
+    push(asciiBytes(`${id} 0 obj\n`));
+    objDefs[i].parts.forEach((p) => push(p));
+    push(asciiBytes('endobj\n'));
+  }
+
+  const xrefPos = bytePos;
+  push(asciiBytes(`xref\n0 ${objDefs.length + 1}\n`));
+  push(asciiBytes('0000000000 65535 f \n'));
+  for (let id = 1; id <= objDefs.length; id++) {
+    push(asciiBytes(`${String(offsets[id]).padStart(10, '0')} 00000 n \n`));
+  }
+  push(asciiBytes(`trailer\n<< /Size ${objDefs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`));
+
+  return new Blob(chunks, { type: 'application/pdf' });
+}
+
+function construirTextoWhatsApp(report) {
+  const lineas = [
+    '*AUTOCONTROL · Empresas Polar*',
+    `📅 Fecha: ${report.fecha || 'N/A'}`,
+    `🕒 Turno: ${report.turno || 'N/A'}`,
+    `👤 Supervisor: ${report.supervisor || 'N/A'}`
+  ];
+
+  if (report.idEnvio) {
+    lineas.push(`🆔 Registro: ${report.idEnvio}`);
+  }
+  lineas.push(`📌 Estado: ${report.estadoTexto}`);
+  lineas.push(`📸 Fotos incluidas: ${report.items.length}`);
+
+  const modulosUnicos = [...new Set(report.items.map((x) => `${x.area} — ${x.modulo}`))];
+  lineas.push('');
+  lineas.push('*Módulos incluidos:*');
+  modulosUnicos.forEach((m) => lineas.push(`• ${m}`));
+
+  const obsItems = report.items.filter((x) => String(x.observacion || '').trim());
+  if (obsItems.length > 0) {
+    lineas.push('');
+    lineas.push('*Observaciones:*');
+    obsItems.forEach((x, idx) => {
+      lineas.push(`• (${idx + 1}) ${String(x.observacion).trim()}`);
+    });
+  }
+
+  return lineas.join('\n');
+}
+
+function prepararYMostrarPdf(report, moduloIdOpcional = null) {
+  try {
+    const fechaHoraGen = `${fechaLocalHoy()} ${horaActualCorta()}`;
+    const enriched = { ...report, fechaHoraGen };
+    const blob = generarPdfBlob(enriched);
+    const sizeKB = Math.max(1, Math.round(blob.size / 1024));
+    const fileName = `${limpiarParaArchivo(enriched.nombreBase)}.pdf`;
+    const whatsappText = construirTextoWhatsApp(enriched);
+
+    const pdfObj = {
+      blob,
+      fileName,
+      whatsappText,
+      statusText: enriched.estadoTexto,
+      pages: enriched.items.length,
+      sizeKB
+    };
+
+    state.lastPdf = pdfObj;
+    if (moduloIdOpcional) {
+      state.lastPdfByModule[moduloIdOpcional] = pdfObj;
+    }
+
+    document.getElementById('btnLastPdf').classList.remove('hidden');
+    abrirModalPdf(pdfObj);
+  } catch (err) {
+    mostrarToast(`❌ No se pudo generar el PDF: ${err.message || err}`, 'err', 4500);
+  }
+}
+
+function abrirModalPdf(pdfObj) {
+  if (!pdfObj) return;
+  state.lastPdf = pdfObj;
+  document.getElementById('pdfModalStatus').textContent = pdfObj.statusText;
+  document.getElementById('pdfFileName').textContent = pdfObj.fileName;
+  document.getElementById('pdfFileMeta').textContent =
+    `${pdfObj.pages} página(s) · ~${pdfObj.sizeKB} KB`;
+
+  let canShareFile = false;
+  try {
+    const testFile = new File([pdfObj.blob], pdfObj.fileName, { type: 'application/pdf' });
+    canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [testFile] }));
+  } catch (e) {}
+
+  const tip = document.getElementById('pdfShareTip');
+  tip.innerHTML = canShareFile
+    ? 'Al pulsar <strong>Compartir PDF por WhatsApp</strong> se abrirá el menú de tu teléfono con el archivo PDF adjunto. Elige WhatsApp y tu grupo o contacto.'
+    : 'Tu navegador no permite adjuntar el PDF directamente desde la web. Pulsa <strong>Descargar PDF</strong> y luego compártelo desde WhatsApp como documento.';
+
+  document.getElementById('pdfModal').classList.remove('hidden');
+}
+
+function cerrarModalPdf() {
+  document.getElementById('pdfModal').classList.add('hidden');
+}
+
+function descargarPdfObj(pdfObj) {
+  if (!pdfObj) return;
+  const url = URL.createObjectURL(pdfObj.blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = pdfObj.fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  mostrarToast(`⬇️ Descargando ${pdfObj.fileName}`, 'ok', 2500);
+}
+
+async function compartirPdfWhatsApp(pdfObj) {
+  if (!pdfObj) return;
+  try {
+    const pdfFile = new File([pdfObj.blob], pdfObj.fileName, { type: 'application/pdf' });
+    if (navigator.share && navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+      await navigator.share({
+        title: pdfObj.fileName,
+        text: pdfObj.whatsappText,
+        files: [pdfFile]
+      });
+      return;
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return; // Usuario canceló
+  }
+
+  // Respaldo: descarga el PDF y abre WhatsApp con el resumen
+  descargarPdfObj(pdfObj);
+  mostrarToast('Adjunta el PDF descargado en tu chat de WhatsApp.', 'info', 4000);
+}
+
+function abrirWhatsAppSoloTexto(pdfObj) {
+  if (!pdfObj) return;
+  const url = `https://wa.me/?text=${encodeURIComponent(pdfObj.whatsappText)}`;
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 /* ================= EVENTOS GLOBALES ================= */
 
 function sincronizarControlesMeta() {
@@ -435,6 +992,10 @@ function enlazarEventosGlobales() {
       agregarSlot(moduloId);
     } else if (action === 'send-module') {
       enviarModulo(moduloId);
+    } else if (action === 'draft-pdf') {
+      generarPdfBorradorModulo(moduloId);
+    } else if (action === 'open-last-pdf') {
+      abrirModalPdf(state.lastPdfByModule[moduloId]);
     } else if (action === 'clear-module') {
       limpiarBorradorModulo(moduloId);
     } else if (action === 'zoom-photo') {
@@ -449,7 +1010,7 @@ function enlazarEventosGlobales() {
     const file = input.files && input.files[0];
     const moduloId = input.dataset.modulo;
     const slotId = input.dataset.slot;
-    input.value = ''; // Permite volver a elegir el mismo archivo si hace falta
+    input.value = '';
 
     if (!file) return;
     await cargarFotoEnSlot(moduloId, slotId, file);
@@ -477,9 +1038,25 @@ function enlazarEventosGlobales() {
     }, 180);
   });
 
-  // Botones globales
+  // Botones globales y modales
   document.getElementById('btnSendAll').addEventListener('click', enviarTodosLosListos);
   document.getElementById('btnRetryQueue').addEventListener('click', procesarColaPendiente);
+  document.getElementById('btnLastPdf').addEventListener('click', () => {
+    if (state.lastPdf) abrirModalPdf(state.lastPdf);
+  });
+
+  document.getElementById('pdfModalClose').addEventListener('click', cerrarModalPdf);
+  document.getElementById('pdfModal').addEventListener('click', (e) => {
+    if (e.target.id === 'pdfModal') cerrarModalPdf();
+  });
+  document.getElementById('btnSharePdfWa').addEventListener('click', () => compartirPdfWhatsApp(state.lastPdf));
+  document.getElementById('btnDownloadPdf').addEventListener('click', () => descargarPdfObj(state.lastPdf));
+  document.getElementById('btnShareTextWa').addEventListener('click', () => abrirWhatsAppSoloTexto(state.lastPdf));
+
+  document.getElementById('installModalClose').addEventListener('click', cerrarGuiaInstalacion);
+  document.getElementById('installModal').addEventListener('click', (e) => {
+    if (e.target.id === 'installModal') cerrarGuiaInstalacion();
+  });
 
   // Lightbox
   document.getElementById('lightboxClose').addEventListener('click', cerrarLightbox);
@@ -588,6 +1165,36 @@ async function limpiarBorradorModulo(moduloId) {
   mostrarToast('Borrador limpiado.', 'info');
 }
 
+function generarPdfBorradorModulo(moduloId) {
+  const draft = state.borradores[moduloId];
+  const fotos = fotosListas(draft);
+  if (fotos.length === 0) {
+    mostrarToast('⚠️ Agrega al menos 1 foto para generar el PDF.', 'warn');
+    return;
+  }
+
+  const fecha = String(state.meta.fecha || fechaLocalHoy()).trim();
+  const turno = String(state.meta.turno || 'Sin turno').trim();
+  const supervisor = String(state.meta.supervisor || 'Sin especificar').trim();
+
+  prepararYMostrarPdf({
+    nombreBase: `AUTOCONTROL_${draft.modulo}_${fecha}_${turno}`,
+    idEnvio: 'BORRADOR',
+    estadoTexto: '📝 Borrador local (aún sin enviar a Sheets)',
+    fecha,
+    turno,
+    supervisor,
+    items: fotos.map((f) => ({
+      area: draft.area,
+      modulo: draft.modulo,
+      observacion: f.observacion || '',
+      base64: f.base64,
+      width: f.width,
+      height: f.height
+    }))
+  }, moduloId);
+}
+
 /* ================= ENVÍO A GOOGLE SHEETS / COLA OFFLINE ================= */
 
 function validarDatosCabecera() {
@@ -680,6 +1287,16 @@ async function enviarModulo(moduloId) {
     return;
   }
 
+  // Copia para generar PDF incluso después de limpiar el borrador
+  const itemsPdf = fotos.map((f) => ({
+    area: draft.area,
+    modulo: draft.modulo,
+    observacion: String(f.observacion || '').trim(),
+    base64: f.base64,
+    width: f.width,
+    height: f.height
+  }));
+
   const payload = {
     idEnvio: generarIdEnvio(),
     fecha: state.meta.fecha.trim(),
@@ -698,38 +1315,67 @@ async function enviarModulo(moduloId) {
   state.isSending = true;
   actualizarEstadoEnvioUI();
 
+  const nombreBase = `AUTOCONTROL_${draft.modulo}_${payload.fecha}_${payload.turno}`;
+
   if (!navigator.onLine) {
     await encolarEnvio(payload, moduloId);
     state.isSending = false;
     renderTodo();
-    mostrarToast('🟠 Sin conexión: guardado en cola para enviar luego.', 'warn', 4200);
+    mostrarToast('🟠 Sin conexión: guardado en cola y PDF generado.', 'warn', 4000);
+    prepararYMostrarPdf({
+      nombreBase,
+      idEnvio: payload.idEnvio,
+      estadoTexto: '🟠 En cola offline (se subirá a Sheets al volver la red)',
+      fecha: payload.fecha,
+      turno: payload.turno,
+      supervisor: payload.supervisor,
+      items: itemsPdf
+    }, moduloId);
     return;
   }
 
-  mostrarToast(`Enviando ${draft.modulo}...`, 'info', 2200);
+  mostrarToast(`Enviando ${draft.modulo} a Sheets...`, 'info', 2200);
+
+  let estadoPdf = null;
+  let idConfirmado = payload.idEnvio;
 
   try {
     const resp = await enviarPayloadAlServidor(payload);
     if (resp && resp.ok === true) {
+      idConfirmado = resp.idEnvio || payload.idEnvio;
       draft.ultimoEnvio = {
-        idEnvio: resp.idEnvio || payload.idEnvio,
+        idEnvio: idConfirmado,
         hora: horaActualCorta(),
         cantidadFotos: resp.guardadas || fotos.length
       };
       draft.slots = [crearSlotVacio()];
       draft.estado = 'enviado';
       await guardarBorrador(moduloId);
-      mostrarToast(`✅ Guardado en Sheets (${draft.ultimoEnvio.cantidadFotos} foto(s))`, 'ok', 3500);
+      estadoPdf = `✅ Guardado en Google Sheets (${draft.ultimoEnvio.cantidadFotos} foto(s))`;
+      mostrarToast(`✅ Guardado en Sheets. Preparando PDF...`, 'ok', 2800);
     } else {
       const msg = (resp && resp.error) ? resp.error : 'El servidor rechazó el registro.';
       mostrarToast(`❌ ${msg}`, 'err', 5000);
     }
   } catch (err) {
     await encolarEnvio(payload, moduloId);
-    mostrarToast('⚠️ Conexión interrumpida: guardado en cola para reintentar.', 'warn', 4500);
+    estadoPdf = '🟠 Conexión interrumpida: guardado en cola local para reintentar';
+    mostrarToast('⚠️ Guardado en cola local. Preparando PDF...', 'warn', 3500);
   } finally {
     state.isSending = false;
     renderTodo();
+  }
+
+  if (estadoPdf) {
+    prepararYMostrarPdf({
+      nombreBase,
+      idEnvio: idConfirmado,
+      estadoTexto: estadoPdf,
+      fecha: payload.fecha,
+      turno: payload.turno,
+      supervisor: payload.supervisor,
+      items: itemsPdf
+    }, moduloId);
   }
 }
 
@@ -752,16 +1398,33 @@ async function enviarTodosLosListos() {
     return;
   }
 
+  // Si solo hay 1 autocontrol listo, usa el flujo individual (mismo resultado limpio)
+  if (pendientes.length === 1) {
+    await enviarModulo(pendientes[0]);
+    return;
+  }
+
   state.isSending = true;
   actualizarEstadoEnvioUI();
 
   let enviados = 0;
   let encolados = 0;
   let fallidos = 0;
+  const itemsPdfConsolidado = [];
+  const idsConfirmados = [];
 
   for (const moduloId of pendientes) {
     const draft = state.borradores[moduloId];
     const fotos = fotosListas(draft);
+    const itemsModulo = fotos.map((f) => ({
+      area: draft.area,
+      modulo: draft.modulo,
+      observacion: String(f.observacion || '').trim(),
+      base64: f.base64,
+      width: f.width,
+      height: f.height
+    }));
+
     const payload = {
       idEnvio: generarIdEnvio(),
       fecha: state.meta.fecha.trim(),
@@ -779,6 +1442,8 @@ async function enviarTodosLosListos() {
 
     if (!navigator.onLine) {
       await encolarEnvio(payload, moduloId);
+      itemsPdfConsolidado.push(...itemsModulo);
+      idsConfirmados.push(payload.idEnvio);
       encolados++;
       continue;
     }
@@ -786,20 +1451,25 @@ async function enviarTodosLosListos() {
     try {
       const resp = await enviarPayloadAlServidor(payload);
       if (resp && resp.ok === true) {
+        const idResp = resp.idEnvio || payload.idEnvio;
         draft.ultimoEnvio = {
-          idEnvio: resp.idEnvio || payload.idEnvio,
+          idEnvio: idResp,
           hora: horaActualCorta(),
           cantidadFotos: resp.guardadas || fotos.length
         };
         draft.slots = [crearSlotVacio()];
         draft.estado = 'enviado';
         await guardarBorrador(moduloId);
+        itemsPdfConsolidado.push(...itemsModulo);
+        idsConfirmados.push(idResp);
         enviados++;
       } else {
         fallidos++;
       }
     } catch (err) {
       await encolarEnvio(payload, moduloId);
+      itemsPdfConsolidado.push(...itemsModulo);
+      idsConfirmados.push(payload.idEnvio);
       encolados++;
     }
   }
@@ -808,10 +1478,22 @@ async function enviarTodosLosListos() {
   renderTodo();
 
   const resumen = [];
-  if (enviados > 0) resumen.push(`✅ ${enviados} enviado(s)`);
+  if (enviados > 0) resumen.push(`✅ ${enviados} en Sheets`);
   if (encolados > 0) resumen.push(`🟠 ${encolados} en cola`);
   if (fallidos > 0) resumen.push(`❌ ${fallidos} con error`);
-  mostrarToast(resumen.join(' · '), fallidos > 0 ? 'warn' : 'ok', 4500);
+  mostrarToast(resumen.join(' · '), fallidos > 0 ? 'warn' : 'ok', 4200);
+
+  if (itemsPdfConsolidado.length > 0) {
+    prepararYMostrarPdf({
+      nombreBase: `AUTOCONTROL_Reporte_${state.meta.fecha.trim()}_${state.meta.turno.trim()}`,
+      idEnvio: idsConfirmados.length === 1 ? idsConfirmados[0] : `${idsConfirmados.length} registros`,
+      estadoTexto: resumen.join(' · '),
+      fecha: state.meta.fecha.trim(),
+      turno: state.meta.turno.trim(),
+      supervisor: state.meta.supervisor.trim(),
+      items: itemsPdfConsolidado
+    });
+  }
 }
 
 async function procesarColaPendiente() {
@@ -914,6 +1596,7 @@ function renderModulos() {
     const draft = state.borradores[m.id] || crearBorradorVacio(m.id);
     const fotosCount = fotosListas(draft).length;
     const enColaCount = state.cola.filter((c) => c.moduloId === m.id).length;
+    const hasSessionPdf = Boolean(state.lastPdfByModule[m.id]);
 
     let cardClass = 'module-card';
     let badgeClass = 'module-badge';
@@ -933,7 +1616,15 @@ function renderModulos() {
     }
 
     const lastSentHtml = draft.ultimoEnvio
-      ? `<div class="last-sent">Último envío: ${escapeHtml(draft.ultimoEnvio.hora)} · ${draft.ultimoEnvio.cantidadFotos} foto(s) · ${escapeHtml(draft.ultimoEnvio.idEnvio)}</div>`
+      ? `
+        <div class="last-sent-row">
+          <div class="last-sent">Último envío: ${escapeHtml(draft.ultimoEnvio.hora)} · ${draft.ultimoEnvio.cantidadFotos} foto(s) · ${escapeHtml(draft.ultimoEnvio.idEnvio)}</div>
+          ${hasSessionPdf
+            ? `<button type="button" class="btn btn-secondary btn-sm" data-action="open-last-pdf" data-modulo="${m.id}">📄 PDF / WA</button>`
+            : ''
+          }
+        </div>
+      `
       : '';
 
     const slotsHtml = draft.slots.map((slot, idx) => {
@@ -1043,7 +1734,16 @@ function renderModulos() {
               data-modulo="${m.id}"
               ${fotosCount === 0 || state.isSending ? 'disabled' : ''}
             >
-              📤 Enviar autocontrol${fotosCount > 0 ? ` (${fotosCount})` : ''}
+              📤 Enviar y PDF${fotosCount > 0 ? ` (${fotosCount})` : ''}
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              data-action="draft-pdf"
+              data-modulo="${m.id}"
+              ${fotosCount === 0 || state.isSending ? 'disabled' : ''}
+            >
+              📄 PDF
             </button>
             ${showClearBtn
               ? `<button type="button" class="btn btn-ghost" data-action="clear-module" data-modulo="${m.id}">Limpiar</button>`
@@ -1085,13 +1785,13 @@ function actualizarContadoresYResumen() {
   btnAll.disabled = totalModulosConFoto === 0 || state.isSending;
   btnAll.textContent = state.isSending
     ? 'Enviando...'
-    : `📤 Enviar listos (${totalModulosConFoto})`;
+    : `📤 Enviar y PDF (${totalModulosConFoto})`;
 }
 
 function actualizarEstadoEnvioUI() {
   document.getElementById('btnRetryQueue').disabled = state.isSending;
   document.getElementById('btnSendAll').disabled = state.isSending;
-  document.querySelectorAll('[data-action="send-module"]').forEach((btn) => {
+  document.querySelectorAll('[data-action="send-module"], [data-action="draft-pdf"]').forEach((btn) => {
     btn.disabled = state.isSending;
   });
 }
