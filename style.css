@@ -12,6 +12,8 @@
 
   --ok: #16A34A;
   --ok-soft: #EAF8EE;
+  --wa: #1F9D55;
+  --wa-dark: #157F42;
   --warn: #D97706;
   --warn-soft: #FEF5E6;
   --err: #DC2626;
@@ -106,15 +108,18 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  align-items: center;
 }
 
 .pill {
   font-size: 0.73rem;
   font-weight: 600;
-  padding: 3px 9px;
+  padding: 4px 9px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.16);
   color: #FFFFFF;
+  border: none;
+  font-family: inherit;
 }
 
 .pill.offline {
@@ -123,6 +128,20 @@ body {
 
 .pill.saving {
   background: #B45309;
+}
+
+.pill-btn {
+  background: rgba(255, 255, 255, 0.26);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  cursor: pointer;
+}
+
+.pill-install {
+  background: #FFFFFF;
+  color: var(--polar-blue);
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
 }
 
 /* Contenedor */
@@ -338,6 +357,14 @@ body {
   color: #166534;
 }
 
+.last-sent-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
 .last-sent {
   font-size: 0.75rem;
   color: #166534;
@@ -379,11 +406,6 @@ body {
   font-size: 0.8rem;
   font-weight: 700;
   color: var(--polar-blue);
-}
-
-.slot-meta {
-  font-size: 0.72rem;
-  color: var(--muted);
 }
 
 .slot-actions {
@@ -457,6 +479,7 @@ body {
   justify-content: center;
   gap: 6px;
   transition: transform 0.08s ease, opacity 0.15s ease, background 0.15s ease;
+  font-family: inherit;
 }
 
 .btn:active:not(:disabled) {
@@ -466,6 +489,10 @@ body {
 .btn:disabled {
   opacity: 0.48;
   cursor: not-allowed;
+}
+
+.btn-block {
+  width: 100%;
 }
 
 .btn-primary {
@@ -481,6 +508,15 @@ body {
   background: var(--polar-soft);
   color: var(--polar-blue);
   border: 1px solid var(--polar-border);
+}
+
+.btn-whatsapp {
+  background: var(--wa);
+  color: #FFFFFF;
+}
+
+.btn-whatsapp:hover:not(:disabled) {
+  background: var(--wa-dark);
 }
 
 .btn-cam {
@@ -524,8 +560,8 @@ body {
 }
 
 .btn-sm {
-  padding: 7px 10px;
-  font-size: 0.78rem;
+  padding: 6px 10px;
+  font-size: 0.76rem;
 }
 
 /* Pie de tarjeta */
@@ -539,10 +575,11 @@ body {
 .module-send-row {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .module-send-row .btn-primary {
-  flex: 1;
+  flex: 1 1 170px;
 }
 
 /* Barra inferior fija */
@@ -607,6 +644,105 @@ body {
 
 .credits-names {
   font-weight: 600;
+  color: var(--text);
+}
+
+/* Modales */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: rgba(0, 24, 48, 0.68);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.modal-card {
+  width: min(96vw, 430px);
+  background: #FFFFFF;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--polar-border);
+}
+
+.modal-head {
+  background: var(--polar-blue);
+  color: #FFFFFF;
+  padding: 13px 15px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.modal-head h3 {
+  margin: 0;
+  font-size: 1.02rem;
+}
+
+.modal-status {
+  margin: 3px 0 0;
+  font-size: 0.78rem;
+  color: #DBEAFE;
+}
+
+.modal-close {
+  border: none;
+  background: rgba(255, 255, 255, 0.2);
+  color: #FFFFFF;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.modal-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pdf-info-box {
+  background: var(--polar-soft);
+  border: 1px solid var(--polar-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.pdf-filename {
+  font-weight: 800;
+  color: var(--polar-dark);
+  font-size: 0.85rem;
+  word-break: break-word;
+}
+
+.pdf-meta {
+  font-size: 0.76rem;
+  color: var(--muted);
+  margin-top: 3px;
+}
+
+.modal-tip {
+  margin: 2px 0 0;
+  font-size: 0.76rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+.install-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.88rem;
   color: var(--text);
 }
 
