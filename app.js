@@ -3,12 +3,12 @@
  *  FRONTEND PWA: AUTOCONTROL (Empresas Polar)
  *  Créditos: Christian Silva, Rober Aparicio,
  *            Evelia Colmenarez, Rafael Torres y Carlos Betancourd
- *  Versión: 1.1 (Diciembre 2026) — PDF local + WhatsApp + Instalador PWA
+ *  Versión: 1.2 (Diciembre 2026) — Validadores Empaque + Nombres Fábrica + UI Pro
  * ============================================================
  */
 
 const CONFIG = {
-  APP_VERSION: 'v1.1',
+  APP_VERSION: 'v1.2',
   SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbw6AuJCfQLZJ85Sl88c1AbTPTbELa1zxfXcqXRBXmIkW5gq5-2oTK6FZXabTwFVzV0/exec',
   MAX_IMAGE_SIDE: 1280,   // Resolución óptima para leer formatos y pesar poco
   JPEG_QUALITY: 0.72,     // Peso típico resultante: ~100–220 KB por foto
@@ -22,24 +22,42 @@ const TABS = [
   {
     key: 'fabrica',
     area: 'Fábrica',
+    icon: '🏭',
     modulos: [
-      { id: 'fab_degerminacion', nombre: 'Autocontrol de Degerminación' },
-      { id: 'fab_laminacion', nombre: 'Autocontrol de Laminación' },
-      { id: 'fab_molienda', nombre: 'Autocontrol de Molienda' }
+      { id: 'fab_degerminacion', nombre: 'Autocontrol de la calidad en Desgerminación' },
+      { id: 'fab_laminacion', nombre: 'Autocontrol de la calidad en la Laminación' },
+      { id: 'fab_molienda', nombre: 'Autocontrol de la calidad en la Molienda' }
     ]
   },
   {
     key: 'empaque',
     area: 'Empaque',
+    icon: '📦',
     modulos: [
-      { id: 'emp_maquina', nombre: 'Autocontrol por Máquina' },
-      { id: 'emp_enfardador', nombre: 'Autocontrol por Enfardador' },
-      { id: 'emp_paletizadora', nombre: 'Autocontrol por Paletizadora' }
+      {
+        id: 'emp_maquina',
+        nombre: 'Autocontrol por Máquina',
+        validatorLabel: 'Máquina',
+        validatorOptions: ['Rov1', 'Rov2', '6', '7', '8', '9', '10', '11']
+      },
+      {
+        id: 'emp_enfardador',
+        nombre: 'Autocontrol por Enfardador',
+        validatorLabel: 'Enfardador',
+        validatorOptions: ['N1', 'N4', 'N5', 'N6']
+      },
+      {
+        id: 'emp_paletizadora',
+        nombre: 'Autocontrol por Paletizadora',
+        validatorLabel: 'Paletizadora',
+        validatorOptions: ['N1', 'N4', 'N5', 'N6']
+      }
     ]
   },
   {
     key: 'recepcion',
     area: 'Recepción',
+    icon: '🚚',
     modulos: [
       { id: 'rec_transferencia', nombre: 'Autocontrol de Calidad en Transferencia de Planta' },
       { id: 'rec_prelimpieza', nombre: 'Autocontrol en la Prelimpieza de las Materias Primas' },
@@ -52,7 +70,12 @@ const TABS = [
 const MODULO_MAP = new Map();
 TABS.forEach((tab) => {
   tab.modulos.forEach((m) => {
-    MODULO_MAP.set(m.id, { ...m, tabKey: tab.key, area: tab.area });
+    MODULO_MAP.set(m.id, {
+      ...m,
+      tabKey: tab.key,
+      area: tab.area,
+      icon: tab.icon
+    });
   });
 });
 
@@ -69,6 +92,7 @@ const state = {
   },
   borradores: {},
   cola: [],
+  invalidSlots: {},       // moduloId -> Set(slotId)
   isSending: false,
   lastPdf: null,          // { blob, fileName, whatsappText, statusText, pages, sizeKB }
   lastPdfByModule: {}     // moduloId -> mismo objeto (sesión actual)
@@ -130,7 +154,6 @@ function configurarInstaladorPWA() {
     return;
   }
 
-  // Mostrar el botón siempre que no esté instalada para dar acceso a la guía manual
   btn.classList.remove('hidden');
 
   window.addEventListener('beforeinstallprompt', (e) => {
@@ -245,6 +268,7 @@ function escapeHtml(txt) {
 function crearSlotVacio() {
   return {
     id: generarId('S'),
+    equipo: '',
     observacion: '',
     base64: '',
     mimeType: 'image/jpeg',
@@ -275,14 +299,40 @@ function inicializarBorradoresEnMemoria() {
   });
 }
 
+function moduloUsaValidador(moduloId) {
+  const info = MODULO_MAP.get(moduloId);
+  return Boolean(info && Array.isArray(info.validatorOptions) && info.validatorOptions.length > 0);
+}
+
 function fotosListas(draft) {
   if (!draft || !Array.isArray(draft.slots)) return [];
   return draft.slots.filter((s) => Boolean(s.base64));
 }
 
+function fotosSinEquipo(moduloId) {
+  if (!moduloUsaValidador(moduloId)) return 0;
+  const draft = state.borradores[moduloId];
+  return fotosListas(draft).filter((s) => !String(s.equipo || '').trim()).length;
+}
+
 function tieneContenido(draft) {
   if (!draft || !Array.isArray(draft.slots)) return false;
-  return draft.slots.some((s) => Boolean(s.base64) || String(s.observacion || '').trim().length > 0);
+  return draft.slots.some(
+    (s) =>
+      Boolean(s.base64) ||
+      String(s.observacion || '').trim().length > 0 ||
+      String(s.equipo || '').trim().length > 0
+  );
+}
+
+function slotEsInvalido(moduloId, slotId) {
+  return Boolean(state.invalidSlots[moduloId] && state.invalidSlots[moduloId].has(slotId));
+}
+
+function limpiarErrorSlot(moduloId, slotId) {
+  if (state.invalidSlots[moduloId]) {
+    state.invalidSlots[moduloId].delete(slotId);
+  }
 }
 
 function scriptUrlConfigurada() {
@@ -372,8 +422,26 @@ async function cargarBorradoresYCola() {
 
   borradoresArr.forEach((b) => {
     if (b && MODULO_MAP.has(b.moduloId)) {
+      const info = MODULO_MAP.get(b.moduloId);
+      // Actualiza área y nombre del módulo para reflejar los nombres de v1.2
+      b.area = info.area;
+      b.modulo = info.nombre;
       if (!Array.isArray(b.slots) || b.slots.length === 0) {
         b.slots = [crearSlotVacio()];
+      } else {
+        b.slots = b.slots.map((s) => {
+          const base = crearSlotVacio();
+          const equipoVal = typeof s.equipo === 'string' ? s.equipo : '';
+          const equipoFinal = Array.isArray(info.validatorOptions) && !info.validatorOptions.includes(equipoVal)
+            ? ''
+            : equipoVal;
+          return {
+            ...base,
+            ...s,
+            id: s.id || base.id,
+            equipo: equipoFinal
+          };
+        });
       }
       state.borradores[b.moduloId] = b;
     }
@@ -498,21 +566,21 @@ function readJpegSize(bytes) {
 
 function toWinAnsiEscaped(str) {
   const map = {
-    0x2013: 0x96, // –
-    0x2014: 0x97, // —
-    0x2018: 0x91, // ‘
-    0x2019: 0x92, // ’
-    0x201C: 0x93, // “
-    0x201D: 0x94, // ”
-    0x2022: 0x95, // •
-    0x2026: 0x85, // …
-    0x00A0: 0x20  // NBSP
+    0x2013: 0x96,
+    0x2014: 0x97,
+    0x2018: 0x91,
+    0x2019: 0x92,
+    0x201C: 0x93,
+    0x201D: 0x94,
+    0x2022: 0x95,
+    0x2026: 0x85,
+    0x00A0: 0x20
   };
   let out = '';
   const clean = String(str || '').replace(/[\r\n\t]+/g, ' ');
   for (let i = 0; i < clean.length; i++) {
     let code = clean.charCodeAt(i);
-    if (code >= 0xD800 && code <= 0xDBFF) { i++; continue; } // omitir emojis
+    if (code >= 0xD800 && code <= 0xDBFF) { i++; continue; }
     if (map[code] !== undefined) code = map[code];
     if (code === 0x5C) {
       out += '\\\\';
@@ -601,14 +669,11 @@ function generarPdfBlob(report) {
     throw new Error('No hay fotos para generar el PDF.');
   }
 
-  // Objetos base: 1=Catalog, 2=Pages, 3=Helvetica, 4=Helvetica-Bold
   const totalPages = items.length;
   const pageIds = [];
-  const objDefs = []; // { parts: Uint8Array[] }
+  const objDefs = [];
 
-  // Reservamos posiciones 1..4
   objDefs.push(null, null, null, null);
-
   let nextId = 5;
 
   const pdfText = (fontKey, size, x, y, text) =>
@@ -626,12 +691,13 @@ function generarPdfBlob(report) {
     const pageId = nextId++;
     pageIds.push(pageId);
 
-    // Construir stream de contenido (Tamaño Carta: 612 × 792 pt)
+    const hasEquipo = Boolean(String(item.equipo || '').trim());
+
     let c = '';
 
-    // Cabecera corporativa Empresas Polar (#003B71 + franja #005CA9)
-    c += '0.000 0.231 0.443 rg 0 718 612 74 re f\n';
-    c += '0.000 0.361 0.663 rg 0 714 612 4 re f\n';
+    // Cabecera corporativa Empresas Polar (#002D5A + franja cyan #38BDF8)
+    c += '0.000 0.176 0.353 rg 0 718 612 74 re f\n';
+    c += '0.220 0.741 0.973 rg 0 714 612 4 re f\n';
 
     // Logo vectorial AUTOCONTROL
     c += '1 1 1 rg 32 732 42 42 re f\n';
@@ -646,12 +712,12 @@ function generarPdfBlob(report) {
     c += '0.800 0.878 0.961 rg\n';
     c += pdfText('F1', 10, 86, 738, 'Empresas Polar · Registro fotográfico');
 
-    // Datos de control en derecha de cabecera
+    // Datos de control derecha
     c += '1 1 1 rg\n';
-    c += pdfText('F2', 8, 396, 759, 'ID: ' + (report.idEnvio || 'BORRADOR'));
+    c += pdfText('F2', 7.8, 388, 759, 'ID: ' + (wrapText(report.idEnvio || 'BORRADOR', 34, 1)[0] || ''));
     c += '0.859 0.918 0.996 rg\n';
-    c += pdfText('F1', 8, 396, 744, 'Estado: ' + (report.estadoTexto || 'Registrado'));
-    c += pdfText('F1', 7.5, 396, 731, 'Generado: ' + (report.fechaHoraGen || ''));
+    c += pdfText('F1', 7.6, 388, 744, 'Estado: ' + (wrapText(report.estadoTexto || 'Registrado', 36, 1)[0] || ''));
+    c += pdfText('F1', 7.4, 388, 731, 'Generado: ' + (report.fechaHoraGen || ''));
 
     // Tarjeta de metadatos
     c += '0.902 0.941 0.980 rg 0.773 0.851 0.925 RG 1 w 32 612 548 88 re B\n';
@@ -659,29 +725,43 @@ function generarPdfBlob(report) {
 
     c += '0.000 0.231 0.443 rg\n';
     c += pdfText('F2', 7.5, 44, 684, 'FECHA');
-    c += pdfText('F2', 7.5, 148, 684, 'TURNO');
-    c += pdfText('F2', 7.5, 224, 684, 'SUPERVISOR');
+    c += pdfText('F2', 7.5, 138, 684, 'TURNO');
+    c += pdfText('F2', 7.5, 208, 684, 'SUPERVISOR');
     c += pdfText('F2', 7.5, 456, 684, 'ÁREA');
     c += pdfText('F2', 7.5, 44, 642, 'MÓDULO DE AUTOCONTROL');
-    c += pdfText('F2', 7.5, 488, 642, 'FOTO');
+
+    if (hasEquipo) {
+      c += pdfText('F2', 7.5, 408, 642, 'EQUIPO / LÍNEA');
+      c += pdfText('F2', 7.5, 506, 642, 'FOTO');
+    } else {
+      c += pdfText('F2', 7.5, 488, 642, 'FOTO');
+    }
 
     c += '0.106 0.165 0.231 rg\n';
     c += pdfText('F1', 10.5, 44, 668, report.fecha || 'Sin fecha');
-    c += pdfText('F1', 10.5, 148, 668, report.turno || 'Sin turno');
+    c += pdfText('F1', 10.5, 138, 668, report.turno || 'Sin turno');
     const supLine = wrapText(report.supervisor || 'Sin especificar', 36, 1)[0] || '';
-    c += pdfText('F1', 10.5, 224, 668, supLine);
+    c += pdfText('F1', 10.5, 208, 668, supLine);
     c += pdfText('F1', 10.5, 456, 668, item.area || '');
 
-    const modLines = wrapText(item.modulo || '', 68, 2);
+    const modLines = wrapText(item.modulo || '', hasEquipo ? 54 : 68, 2);
     if (modLines.length === 1) {
-      c += pdfText('F2', 11, 44, 626, modLines[0]);
+      c += pdfText('F2', 10.5, 44, 626, modLines[0]);
     } else {
-      c += pdfText('F2', 9.5, 44, 629, modLines[0]);
-      c += pdfText('F2', 9.5, 44, 618, modLines[1]);
+      c += pdfText('F2', 9.2, 44, 630, modLines[0]);
+      c += pdfText('F2', 9.2, 44, 619, modLines[1]);
     }
-    c += pdfText('F2', 11, 488, 626, `${idx + 1} de ${totalPages}`);
 
-    // Marco y foto optimizada (manteniendo proporción)
+    if (hasEquipo) {
+      c += '0.000 0.231 0.443 rg\n';
+      c += pdfText('F2', 12, 408, 625, String(item.equipo).trim());
+      c += '0.106 0.165 0.231 rg\n';
+      c += pdfText('F2', 11, 506, 626, `${idx + 1} de ${totalPages}`);
+    } else {
+      c += pdfText('F2', 11, 488, 626, `${idx + 1} de ${totalPages}`);
+    }
+
+    // Marco y foto optimizada
     c += '1 1 1 rg 0.773 0.851 0.925 RG 1 w 32 154 548 446 re B\n';
     const maxW = 532;
     const maxH = 430;
@@ -724,7 +804,6 @@ function generarPdfBlob(report) {
 
     const contentBytes = asciiBytes(c);
 
-    // Objeto XObject Imagen JPEG
     objDefs[imgId - 1] = {
       parts: [
         asciiBytes(
@@ -736,7 +815,6 @@ function generarPdfBlob(report) {
       ]
     };
 
-    // Objeto Contenido de página
     objDefs[contentId - 1] = {
       parts: [
         asciiBytes(`<< /Length ${contentBytes.length} >>\nstream\n`),
@@ -745,7 +823,6 @@ function generarPdfBlob(report) {
       ]
     };
 
-    // Objeto Página
     objDefs[pageId - 1] = {
       parts: [
         asciiBytes(
@@ -757,7 +834,6 @@ function generarPdfBlob(report) {
     };
   });
 
-  // Llenar objetos base 1..4
   objDefs[0] = { parts: [asciiBytes('<< /Type /Catalog /Pages 2 0 R >>\n')] };
   objDefs[1] = {
     parts: [asciiBytes(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>\n`)]
@@ -769,7 +845,6 @@ function generarPdfBlob(report) {
     parts: [asciiBytes('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\n')]
   };
 
-  // Ensamblar archivo binario con offsets exactos para xref
   const chunks = [];
   let bytePos = 0;
   const push = (u8) => {
@@ -814,7 +889,13 @@ function construirTextoWhatsApp(report) {
   lineas.push(`📌 Estado: ${report.estadoTexto}`);
   lineas.push(`📸 Fotos incluidas: ${report.items.length}`);
 
-  const modulosUnicos = [...new Set(report.items.map((x) => `${x.area} — ${x.modulo}`))];
+  const modulosUnicos = [
+    ...new Set(
+      report.items.map((x) =>
+        x.equipo ? `${x.area} — ${x.modulo} (${x.equipo})` : `${x.area} — ${x.modulo}`
+      )
+    )
+  ];
   lineas.push('');
   lineas.push('*Módulos incluidos:*');
   modulosUnicos.forEach((m) => lineas.push(`• ${m}`));
@@ -824,7 +905,8 @@ function construirTextoWhatsApp(report) {
     lineas.push('');
     lineas.push('*Observaciones:*');
     obsItems.forEach((x, idx) => {
-      lineas.push(`• (${idx + 1}) ${String(x.observacion).trim()}`);
+      const tag = x.equipo ? `[${x.equipo}] ` : '';
+      lineas.push(`• (${idx + 1}) ${tag}${String(x.observacion).trim()}`);
     });
   }
 
@@ -913,10 +995,9 @@ async function compartirPdfWhatsApp(pdfObj) {
       return;
     }
   } catch (err) {
-    if (err && err.name === 'AbortError') return; // Usuario canceló
+    if (err && err.name === 'AbortError') return;
   }
 
-  // Respaldo: descarga el PDF y abre WhatsApp con el resumen
   descargarPdfObj(pdfObj);
   mostrarToast('Adjunta el PDF descargado en tu chat de WhatsApp.', 'info', 4000);
 }
@@ -951,7 +1032,6 @@ function enlazarEventosGlobales() {
     guardarMetaLocal();
   });
 
-  // Cambio de pestañas
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const tabKey = btn.dataset.tab;
@@ -963,7 +1043,6 @@ function enlazarEventosGlobales() {
     });
   });
 
-  // Acciones dentro de las tarjetas (delegación)
   const container = document.getElementById('modulesContainer');
 
   container.addEventListener('click', (e) => {
@@ -974,7 +1053,9 @@ function enlazarEventosGlobales() {
     const moduloId = btn.dataset.modulo;
     const slotId = btn.dataset.slot;
 
-    if (action === 'take-photo') {
+    if (action === 'select-equipo') {
+      seleccionarEquipoSlot(moduloId, slotId, btn.dataset.value || '');
+    } else if (action === 'take-photo') {
       const input = container.querySelector(
         `input[data-input="cam"][data-modulo="${moduloId}"][data-slot="${slotId}"]`
       );
@@ -1038,7 +1119,6 @@ function enlazarEventosGlobales() {
     }, 180);
   });
 
-  // Botones globales y modales
   document.getElementById('btnSendAll').addEventListener('click', enviarTodosLosListos);
   document.getElementById('btnRetryQueue').addEventListener('click', procesarColaPendiente);
   document.getElementById('btnLastPdf').addEventListener('click', () => {
@@ -1058,13 +1138,11 @@ function enlazarEventosGlobales() {
     if (e.target.id === 'installModal') cerrarGuiaInstalacion();
   });
 
-  // Lightbox
   document.getElementById('lightboxClose').addEventListener('click', cerrarLightbox);
   document.getElementById('lightbox').addEventListener('click', (e) => {
     if (e.target.id === 'lightbox') cerrarLightbox();
   });
 
-  // Guardado preventivo al salir o bloquear pantalla
   const flushOnExit = () => {
     guardarMetaLocal();
     Object.keys(state.borradores).forEach((moduloId) => {
@@ -1078,7 +1156,6 @@ function enlazarEventosGlobales() {
   });
   window.addEventListener('pagehide', flushOnExit);
 
-  // Estado de red
   window.addEventListener('online', () => {
     actualizarEstadoRed();
     if (state.cola.length > 0 && scriptUrlConfigurada()) {
@@ -1089,7 +1166,100 @@ function enlazarEventosGlobales() {
   window.addEventListener('offline', actualizarEstadoRed);
 }
 
-/* ================= ACCIONES SOBRE SLOTS ================= */
+/* ================= ACCIONES SOBRE SLOTS Y VALIDADORES ================= */
+
+async function seleccionarEquipoSlot(moduloId, slotId, valor) {
+  const draft = state.borradores[moduloId];
+  if (!draft) return;
+  const slot = draft.slots.find((s) => s.id === slotId);
+  if (!slot || !valor) return;
+
+  slot.equipo = valor;
+  limpiarErrorSlot(moduloId, slotId);
+  draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
+
+  actualizarSlotEquipoUI(moduloId, slotId);
+  await guardarBorrador(moduloId);
+}
+
+function actualizarSlotEquipoUI(moduloId, slotId) {
+  const draft = state.borradores[moduloId];
+  const info = MODULO_MAP.get(moduloId);
+  if (!draft || !info) return;
+  const idx = draft.slots.findIndex((s) => s.id === slotId);
+  if (idx === -1) return;
+  const slot = draft.slots[idx];
+
+  const valBox = document.querySelector(
+    `.validator-box[data-modulo="${moduloId}"][data-slot="${slotId}"]`
+  );
+  if (valBox) {
+    valBox.classList.remove('is-invalid');
+    valBox.classList.add('is-selected');
+    valBox.querySelectorAll('.chip-btn').forEach((chip) => {
+      const sel = chip.dataset.value === slot.equipo;
+      chip.classList.toggle('selected', sel);
+      chip.setAttribute('aria-pressed', sel ? 'true' : 'false');
+    });
+    const st = valBox.querySelector('.validator-status');
+    if (st) {
+      st.className = 'validator-status ok';
+      st.textContent = `✅ ${slot.equipo}`;
+    }
+  }
+
+  const slotBox = document.querySelector(
+    `.slot-box[data-modulo="${moduloId}"][data-slot="${slotId}"]`
+  );
+  if (slotBox) {
+    slotBox.classList.remove('has-error');
+    const lbl = slotBox.querySelector('.slot-label');
+    if (lbl) {
+      lbl.innerHTML = `Foto ${idx + 1} <span class="slot-eq-tag">${escapeHtml(slot.equipo)}</span>`;
+    }
+  }
+
+  // Actualiza encabezado de tarjeta y botón Limpiar si hizo falta
+  const card = document.getElementById(`card-${moduloId}`);
+  if (card) {
+    const fotosCount = fotosListas(draft).length;
+    const faltan = fotosSinEquipo(moduloId);
+    const enColaCount = state.cola.filter((c) => c.moduloId === moduloId).length;
+    const badge = card.querySelector('.module-badge');
+    const tieneErrorActual = state.invalidSlots[moduloId] && state.invalidSlots[moduloId].size > 0;
+
+    card.classList.toggle('has-error', Boolean(tieneErrorActual));
+    if (badge) {
+      if (fotosCount > 0 && faltan > 0) {
+        badge.className = 'module-badge err';
+        badge.textContent = `⚠️ Falta ${info.validatorLabel.toLowerCase()}`;
+      } else if (fotosCount > 0) {
+        badge.className = 'module-badge draft';
+        badge.textContent = `⚠️ ${fotosCount} foto(s) local`;
+      } else if (enColaCount > 0) {
+        badge.className = 'module-badge queue';
+        badge.textContent = `🟠 ${enColaCount} en cola`;
+      } else if (draft.ultimoEnvio) {
+        badge.className = 'module-badge sent';
+        badge.textContent = '✅ Enviado';
+      } else {
+        badge.className = 'module-badge';
+        badge.textContent = 'Sin foto';
+      }
+    }
+
+    const sendRow = card.querySelector('.module-send-row');
+    if (sendRow && !sendRow.querySelector('[data-action="clear-module"]') && tieneContenido(draft)) {
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'btn btn-ghost';
+      clearBtn.dataset.action = 'clear-module';
+      clearBtn.dataset.modulo = moduloId;
+      clearBtn.textContent = 'Limpiar';
+      sendRow.appendChild(clearBtn);
+    }
+  }
+}
 
 async function cargarFotoEnSlot(moduloId, slotId, file) {
   const draft = state.borradores[moduloId];
@@ -1110,7 +1280,12 @@ async function cargarFotoEnSlot(moduloId, slotId, file) {
     await guardarBorrador(moduloId);
     renderModulos();
     actualizarContadoresYResumen();
-    mostrarToast(`✅ Foto guardada (${imgData.width}×${imgData.height} · ~${imgData.pesoKB} KB)`, 'ok');
+    if (moduloUsaValidador(moduloId) && !String(slot.equipo || '').trim()) {
+      const lbl = MODULO_MAP.get(moduloId).validatorLabel.toLowerCase();
+      mostrarToast(`✅ Foto guardada. Ahora selecciona ${lbl}.`, 'ok', 3200);
+    } else {
+      mostrarToast(`✅ Foto guardada (${imgData.width}×${imgData.height} · ~${imgData.pesoKB} KB)`, 'ok');
+    }
   } catch (err) {
     mostrarToast(`❌ ${err.message || 'Error al cargar la imagen.'}`, 'err', 4000);
   }
@@ -1126,6 +1301,7 @@ async function quitarFotoSlot(moduloId, slotId) {
   slot.pesoKB = 0;
   slot.width = 0;
   slot.height = 0;
+  limpiarErrorSlot(moduloId, slotId);
   draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
 
   await guardarBorrador(moduloId);
@@ -1145,6 +1321,7 @@ async function eliminarSlot(moduloId, slotId) {
   const draft = state.borradores[moduloId];
   if (!draft || draft.slots.length <= 1) return;
   draft.slots = draft.slots.filter((s) => s.id !== slotId);
+  limpiarErrorSlot(moduloId, slotId);
   draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
   await guardarBorrador(moduloId);
   renderModulos();
@@ -1158,11 +1335,59 @@ async function limpiarBorradorModulo(moduloId) {
     return;
   }
   draft.slots = [crearSlotVacio()];
+  delete state.invalidSlots[moduloId];
   draft.estado = draft.ultimoEnvio ? 'enviado' : 'vacio';
   await guardarBorrador(moduloId);
   renderModulos();
   actualizarContadoresYResumen();
   mostrarToast('Borrador limpiado.', 'info');
+}
+
+function validarEquiposEnModulo(moduloId, cambiarPestanaSiFalta = false) {
+  const info = MODULO_MAP.get(moduloId);
+  if (!info || !Array.isArray(info.validatorOptions) || info.validatorOptions.length === 0) {
+    return true;
+  }
+
+  const draft = state.borradores[moduloId];
+  if (!draft) return true;
+
+  const faltantes = [];
+  draft.slots.forEach((slot, idx) => {
+    if (slot.base64 && !String(slot.equipo || '').trim()) {
+      faltantes.push({ slotId: slot.id, numero: idx + 1 });
+    }
+  });
+
+  if (faltantes.length === 0) return true;
+
+  if (!state.invalidSlots[moduloId]) state.invalidSlots[moduloId] = new Set();
+  faltantes.forEach((f) => state.invalidSlots[moduloId].add(f.slotId));
+
+  if (cambiarPestanaSiFalta && state.meta.activeTab !== info.tabKey) {
+    state.meta.activeTab = info.tabKey;
+    guardarMetaLocal();
+    renderPestanas();
+  }
+  renderModulos();
+
+  const primero = faltantes[0];
+  mostrarToast(
+    `❌ Selecciona ${info.validatorLabel.toLowerCase()} en Foto ${primero.numero} de "${info.nombre}".`,
+    'err',
+    4500
+  );
+
+  requestAnimationFrame(() => {
+    const el = document.querySelector(
+      `.validator-box[data-modulo="${moduloId}"][data-slot="${primero.slotId}"]`
+    );
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  });
+
+  return false;
 }
 
 function generarPdfBorradorModulo(moduloId) {
@@ -1172,13 +1397,16 @@ function generarPdfBorradorModulo(moduloId) {
     mostrarToast('⚠️ Agrega al menos 1 foto para generar el PDF.', 'warn');
     return;
   }
+  if (!validarEquiposEnModulo(moduloId, false)) return;
 
   const fecha = String(state.meta.fecha || fechaLocalHoy()).trim();
   const turno = String(state.meta.turno || 'Sin turno').trim();
   const supervisor = String(state.meta.supervisor || 'Sin especificar').trim();
+  const equiposUnicos = [...new Set(fotos.map((f) => String(f.equipo || '').trim()).filter(Boolean))];
+  const sufijoEq = equiposUnicos.length > 0 ? `_${equiposUnicos.join('-')}` : '';
 
   prepararYMostrarPdf({
-    nombreBase: `AUTOCONTROL_${draft.modulo}_${fecha}_${turno}`,
+    nombreBase: `AUTOCONTROL_${draft.modulo}${sufijoEq}_${fecha}_${turno}`,
     idEnvio: 'BORRADOR',
     estadoTexto: '📝 Borrador local (aún sin enviar a Sheets)',
     fecha,
@@ -1187,6 +1415,7 @@ function generarPdfBorradorModulo(moduloId) {
     items: fotos.map((f) => ({
       area: draft.area,
       modulo: draft.modulo,
+      equipo: String(f.equipo || '').trim(),
       observacion: f.observacion || '',
       base64: f.base64,
       width: f.width,
@@ -1232,6 +1461,67 @@ function verificarConfiguracionServidor() {
   return true;
 }
 
+function construirGruposPayload(draft, fotos) {
+  const usaValidador = moduloUsaValidador(draft.moduloId);
+
+  if (!usaValidador) {
+    return [
+      {
+        equipo: '',
+        moduloEnviar: draft.modulo,
+        fotos: fotos.map((f, idx) => ({
+          numero: idx + 1,
+          observacion: String(f.observacion || '').trim(),
+          base64: f.base64,
+          mimeType: f.mimeType || 'image/jpeg'
+        })),
+        itemsPdf: fotos.map((f) => ({
+          area: draft.area,
+          modulo: draft.modulo,
+          equipo: '',
+          observacion: String(f.observacion || '').trim(),
+          base64: f.base64,
+          width: f.width,
+          height: f.height
+        }))
+      }
+    ];
+  }
+
+  // En Empaque agrupa por equipo para que cada fila en Sheets quede exacta
+  const mapGrupos = new Map();
+  fotos.forEach((f) => {
+    const eq = String(f.equipo || '').trim();
+    if (!mapGrupos.has(eq)) mapGrupos.set(eq, []);
+    mapGrupos.get(eq).push(f);
+  });
+
+  const grupos = [];
+  mapGrupos.forEach((lista, eq) => {
+    grupos.push({
+      equipo: eq,
+      moduloEnviar: eq ? `${draft.modulo} - ${eq}` : draft.modulo,
+      fotos: lista.map((f, idx) => ({
+        numero: idx + 1,
+        observacion: String(f.observacion || '').trim(),
+        base64: f.base64,
+        mimeType: f.mimeType || 'image/jpeg'
+      })),
+      itemsPdf: lista.map((f) => ({
+        area: draft.area,
+        modulo: draft.modulo,
+        equipo: eq,
+        observacion: String(f.observacion || '').trim(),
+        base64: f.base64,
+        width: f.width,
+        height: f.height
+      }))
+    });
+  });
+
+  return grupos;
+}
+
 async function enviarPayloadAlServidor(payload) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CONFIG.SEND_TIMEOUT_MS);
@@ -1257,7 +1547,7 @@ async function enviarPayloadAlServidor(payload) {
   }
 }
 
-async function encolarEnvio(payload, moduloId) {
+async function encolarGrupo(payload, moduloId) {
   const item = {
     ...payload,
     moduloId,
@@ -1266,13 +1556,98 @@ async function encolarEnvio(payload, moduloId) {
   };
   await idbPut('cola', item);
   state.cola.push(item);
+}
 
+async function procesarEnvioDeModulo(moduloId) {
   const draft = state.borradores[moduloId];
-  if (draft) {
-    draft.slots = [crearSlotVacio()];
-    draft.estado = 'cola';
-    await guardarBorrador(moduloId);
+  const fotos = fotosListas(draft);
+  const grupos = construirGruposPayload(draft, fotos);
+
+  const fecha = state.meta.fecha.trim();
+  const turno = state.meta.turno.trim();
+  const supervisor = state.meta.supervisor.trim();
+
+  let guardadasDirecto = 0;
+  let encoladas = 0;
+  let fallidas = 0;
+  const equiposFallidos = new Set();
+  const itemsPdf = [];
+  const ids = [];
+
+  for (const grupo of grupos) {
+    const payload = {
+      idEnvio: generarIdEnvio(),
+      fecha,
+      turno,
+      supervisor,
+      area: draft.area,
+      modulo: grupo.moduloEnviar,
+      fotos: grupo.fotos
+    };
+
+    if (!navigator.onLine) {
+      await encolarGrupo(payload, moduloId);
+      encoladas += grupo.fotos.length;
+      itemsPdf.push(...grupo.itemsPdf);
+      ids.push(payload.idEnvio);
+      continue;
+    }
+
+    try {
+      const resp = await enviarPayloadAlServidor(payload);
+      if (resp && resp.ok === true) {
+        const idResp = resp.idEnvio || payload.idEnvio;
+        guardadasDirecto += resp.guardadas || grupo.fotos.length;
+        itemsPdf.push(...grupo.itemsPdf);
+        ids.push(idResp);
+      } else {
+        fallidas += grupo.fotos.length;
+        equiposFallidos.add(grupo.equipo);
+        const msg = (resp && resp.error) ? resp.error : 'El servidor rechazó el registro.';
+        mostrarToast(`❌ ${msg}`, 'err', 4500);
+      }
+    } catch (err) {
+      await encolarGrupo(payload, moduloId);
+      encoladas += grupo.fotos.length;
+      itemsPdf.push(...grupo.itemsPdf);
+      ids.push(payload.idEnvio);
+    }
   }
+
+  // Conservar únicamente los slots con error para nunca perder una foto
+  if (equiposFallidos.size === 0) {
+    draft.slots = [crearSlotVacio()];
+    delete state.invalidSlots[moduloId];
+    if (guardadasDirecto > 0) {
+      draft.ultimoEnvio = {
+        idEnvio: ids.length === 1 ? ids[0] : `${ids.length} registros`,
+        hora: horaActualCorta(),
+        cantidadFotos: guardadasDirecto
+      };
+      draft.estado = 'enviado';
+    } else {
+      draft.estado = 'cola';
+    }
+  } else {
+    draft.slots = draft.slots.filter((s) => {
+      if (!s.base64) return true;
+      const eq = moduloUsaValidador(moduloId) ? String(s.equipo || '').trim() : '';
+      return equiposFallidos.has(eq);
+    });
+    if (draft.slots.length === 0) draft.slots = [crearSlotVacio()];
+    if (guardadasDirecto > 0) {
+      draft.ultimoEnvio = {
+        idEnvio: ids.length === 1 ? ids[0] : `${ids.length} registros`,
+        hora: horaActualCorta(),
+        cantidadFotos: guardadasDirecto
+      };
+    }
+    draft.estado = 'borrador';
+  }
+
+  await guardarBorrador(moduloId);
+
+  return { guardadasDirecto, encoladas, fallidas, itemsPdf, ids };
 }
 
 async function enviarModulo(moduloId) {
@@ -1286,97 +1661,48 @@ async function enviarModulo(moduloId) {
     mostrarToast('⚠️ Agrega al menos 1 foto antes de enviar.', 'warn');
     return;
   }
-
-  // Copia para generar PDF incluso después de limpiar el borrador
-  const itemsPdf = fotos.map((f) => ({
-    area: draft.area,
-    modulo: draft.modulo,
-    observacion: String(f.observacion || '').trim(),
-    base64: f.base64,
-    width: f.width,
-    height: f.height
-  }));
-
-  const payload = {
-    idEnvio: generarIdEnvio(),
-    fecha: state.meta.fecha.trim(),
-    turno: state.meta.turno.trim(),
-    supervisor: state.meta.supervisor.trim(),
-    area: draft.area,
-    modulo: draft.modulo,
-    fotos: fotos.map((f, idx) => ({
-      numero: idx + 1,
-      observacion: String(f.observacion || '').trim(),
-      base64: f.base64,
-      mimeType: f.mimeType || 'image/jpeg'
-    }))
-  };
+  if (!validarEquiposEnModulo(moduloId, false)) return;
 
   state.isSending = true;
   actualizarEstadoEnvioUI();
 
-  const nombreBase = `AUTOCONTROL_${draft.modulo}_${payload.fecha}_${payload.turno}`;
-
-  if (!navigator.onLine) {
-    await encolarEnvio(payload, moduloId);
-    state.isSending = false;
-    renderTodo();
-    mostrarToast('🟠 Sin conexión: guardado en cola y PDF generado.', 'warn', 4000);
-    prepararYMostrarPdf({
-      nombreBase,
-      idEnvio: payload.idEnvio,
-      estadoTexto: '🟠 En cola offline (se subirá a Sheets al volver la red)',
-      fecha: payload.fecha,
-      turno: payload.turno,
-      supervisor: payload.supervisor,
-      items: itemsPdf
-    }, moduloId);
-    return;
+  if (navigator.onLine) {
+    mostrarToast(`Enviando ${draft.modulo} a Sheets...`, 'info', 2200);
   }
 
-  mostrarToast(`Enviando ${draft.modulo} a Sheets...`, 'info', 2200);
-
-  let estadoPdf = null;
-  let idConfirmado = payload.idEnvio;
-
+  let res = null;
   try {
-    const resp = await enviarPayloadAlServidor(payload);
-    if (resp && resp.ok === true) {
-      idConfirmado = resp.idEnvio || payload.idEnvio;
-      draft.ultimoEnvio = {
-        idEnvio: idConfirmado,
-        hora: horaActualCorta(),
-        cantidadFotos: resp.guardadas || fotos.length
-      };
-      draft.slots = [crearSlotVacio()];
-      draft.estado = 'enviado';
-      await guardarBorrador(moduloId);
-      estadoPdf = `✅ Guardado en Google Sheets (${draft.ultimoEnvio.cantidadFotos} foto(s))`;
-      mostrarToast(`✅ Guardado en Sheets. Preparando PDF...`, 'ok', 2800);
-    } else {
-      const msg = (resp && resp.error) ? resp.error : 'El servidor rechazó el registro.';
-      mostrarToast(`❌ ${msg}`, 'err', 5000);
-    }
-  } catch (err) {
-    await encolarEnvio(payload, moduloId);
-    estadoPdf = '🟠 Conexión interrumpida: guardado en cola local para reintentar';
-    mostrarToast('⚠️ Guardado en cola local. Preparando PDF...', 'warn', 3500);
+    res = await procesarEnvioDeModulo(moduloId);
   } finally {
     state.isSending = false;
     renderTodo();
   }
 
-  if (estadoPdf) {
-    prepararYMostrarPdf({
-      nombreBase,
-      idEnvio: idConfirmado,
-      estadoTexto: estadoPdf,
-      fecha: payload.fecha,
-      turno: payload.turno,
-      supervisor: payload.supervisor,
-      items: itemsPdf
-    }, moduloId);
-  }
+  if (!res || res.itemsPdf.length === 0) return;
+
+  const partesEstado = [];
+  if (res.guardadasDirecto > 0) partesEstado.push(`✅ ${res.guardadasDirecto} foto(s) en Sheets`);
+  if (res.encoladas > 0) partesEstado.push(`🟠 ${res.encoladas} en cola offline`);
+  if (res.fallidas > 0) partesEstado.push(`❌ ${res.fallidas} con error`);
+
+  mostrarToast(partesEstado.join(' · '), res.fallidas > 0 ? 'warn' : 'ok', 3500);
+
+  const equiposUnicos = [...new Set(res.itemsPdf.map((x) => x.equipo).filter(Boolean))];
+  const sufijoEq = equiposUnicos.length > 0 ? `_${equiposUnicos.join('-')}` : '';
+  const fecha = state.meta.fecha.trim();
+  const turno = state.meta.turno.trim();
+
+  prepararYMostrarPdf({
+    nombreBase: `AUTOCONTROL_${draft.modulo}${sufijoEq}_${fecha}_${turno}`,
+    idEnvio: res.ids.length === 1
+      ? res.ids[0]
+      : `${res.ids.length} registros${equiposUnicos.length ? ` (${equiposUnicos.join(', ')})` : ''}`,
+    estadoTexto: partesEstado.join(' · '),
+    fecha,
+    turno,
+    supervisor: state.meta.supervisor.trim(),
+    items: res.itemsPdf
+  }, moduloId);
 }
 
 async function enviarTodosLosListos() {
@@ -1398,7 +1724,11 @@ async function enviarTodosLosListos() {
     return;
   }
 
-  // Si solo hay 1 autocontrol listo, usa el flujo individual (mismo resultado limpio)
+  // Validar todos los equipos antes de iniciar el envío masivo
+  for (const moduloId of pendientes) {
+    if (!validarEquiposEnModulo(moduloId, true)) return;
+  }
+
   if (pendientes.length === 1) {
     await enviarModulo(pendientes[0]);
     return;
@@ -1407,86 +1737,36 @@ async function enviarTodosLosListos() {
   state.isSending = true;
   actualizarEstadoEnvioUI();
 
-  let enviados = 0;
-  let encolados = 0;
-  let fallidos = 0;
+  let totalDirecto = 0;
+  let totalEncoladas = 0;
+  let totalFallidas = 0;
   const itemsPdfConsolidado = [];
-  const idsConfirmados = [];
+  const idsConsolidados = [];
 
-  for (const moduloId of pendientes) {
-    const draft = state.borradores[moduloId];
-    const fotos = fotosListas(draft);
-    const itemsModulo = fotos.map((f) => ({
-      area: draft.area,
-      modulo: draft.modulo,
-      observacion: String(f.observacion || '').trim(),
-      base64: f.base64,
-      width: f.width,
-      height: f.height
-    }));
-
-    const payload = {
-      idEnvio: generarIdEnvio(),
-      fecha: state.meta.fecha.trim(),
-      turno: state.meta.turno.trim(),
-      supervisor: state.meta.supervisor.trim(),
-      area: draft.area,
-      modulo: draft.modulo,
-      fotos: fotos.map((f, idx) => ({
-        numero: idx + 1,
-        observacion: String(f.observacion || '').trim(),
-        base64: f.base64,
-        mimeType: f.mimeType || 'image/jpeg'
-      }))
-    };
-
-    if (!navigator.onLine) {
-      await encolarEnvio(payload, moduloId);
-      itemsPdfConsolidado.push(...itemsModulo);
-      idsConfirmados.push(payload.idEnvio);
-      encolados++;
-      continue;
+  try {
+    for (const moduloId of pendientes) {
+      const res = await procesarEnvioDeModulo(moduloId);
+      totalDirecto += res.guardadasDirecto;
+      totalEncoladas += res.encoladas;
+      totalFallidas += res.fallidas;
+      itemsPdfConsolidado.push(...res.itemsPdf);
+      idsConsolidados.push(...res.ids);
     }
-
-    try {
-      const resp = await enviarPayloadAlServidor(payload);
-      if (resp && resp.ok === true) {
-        const idResp = resp.idEnvio || payload.idEnvio;
-        draft.ultimoEnvio = {
-          idEnvio: idResp,
-          hora: horaActualCorta(),
-          cantidadFotos: resp.guardadas || fotos.length
-        };
-        draft.slots = [crearSlotVacio()];
-        draft.estado = 'enviado';
-        await guardarBorrador(moduloId);
-        itemsPdfConsolidado.push(...itemsModulo);
-        idsConfirmados.push(idResp);
-        enviados++;
-      } else {
-        fallidos++;
-      }
-    } catch (err) {
-      await encolarEnvio(payload, moduloId);
-      itemsPdfConsolidado.push(...itemsModulo);
-      idsConfirmados.push(payload.idEnvio);
-      encolados++;
-    }
+  } finally {
+    state.isSending = false;
+    renderTodo();
   }
 
-  state.isSending = false;
-  renderTodo();
-
   const resumen = [];
-  if (enviados > 0) resumen.push(`✅ ${enviados} en Sheets`);
-  if (encolados > 0) resumen.push(`🟠 ${encolados} en cola`);
-  if (fallidos > 0) resumen.push(`❌ ${fallidos} con error`);
-  mostrarToast(resumen.join(' · '), fallidos > 0 ? 'warn' : 'ok', 4200);
+  if (totalDirecto > 0) resumen.push(`✅ ${totalDirecto} foto(s) en Sheets`);
+  if (totalEncoladas > 0) resumen.push(`🟠 ${totalEncoladas} en cola`);
+  if (totalFallidas > 0) resumen.push(`❌ ${totalFallidas} con error`);
+  mostrarToast(resumen.join(' · '), totalFallidas > 0 ? 'warn' : 'ok', 4200);
 
   if (itemsPdfConsolidado.length > 0) {
     prepararYMostrarPdf({
       nombreBase: `AUTOCONTROL_Reporte_${state.meta.fecha.trim()}_${state.meta.turno.trim()}`,
-      idEnvio: idsConfirmados.length === 1 ? idsConfirmados[0] : `${idsConfirmados.length} registros`,
+      idEnvio: idsConsolidados.length === 1 ? idsConsolidados[0] : `${idsConsolidados.length} registros`,
       estadoTexto: resumen.join(' · '),
       fecha: state.meta.fecha.trim(),
       turno: state.meta.turno.trim(),
@@ -1588,6 +1868,57 @@ function renderCola() {
     `⚠️ ${state.cola.length} envío(s) pendiente(s) en cola`;
 }
 
+function renderValidadorSlotHtml(m, slot) {
+  if (!Array.isArray(m.validatorOptions) || m.validatorOptions.length === 0) {
+    return '';
+  }
+
+  const label = m.validatorLabel || 'Equipo';
+  const selected = String(slot.equipo || '').trim();
+  const isInvalid = slotEsInvalido(m.id, slot.id);
+
+  let boxClass = 'validator-box';
+  let statusClass = 'validator-status';
+  let statusText = '⚠️ Obligatorio';
+
+  if (selected) {
+    boxClass += ' is-selected';
+    statusClass += ' ok';
+    statusText = `✅ ${selected}`;
+  } else if (isInvalid) {
+    boxClass += ' is-invalid';
+    statusClass += ' err';
+    statusText = `❌ Falta ${label.toLowerCase()}`;
+  }
+
+  const chipsHtml = m.validatorOptions.map((opt) => {
+    const isSel = selected === opt;
+    return `
+      <button
+        type="button"
+        class="chip-btn ${isSel ? 'selected' : ''}"
+        aria-pressed="${isSel ? 'true' : 'false'}"
+        data-action="select-equipo"
+        data-modulo="${m.id}"
+        data-slot="${slot.id}"
+        data-value="${escapeHtml(opt)}"
+      >${escapeHtml(opt)}</button>
+    `;
+  }).join('');
+
+  return `
+    <div class="${boxClass}" data-modulo="${m.id}" data-slot="${slot.id}">
+      <div class="validator-head">
+        <span class="validator-title">Selecciona ${escapeHtml(label)} *</span>
+        <span class="${statusClass}">${escapeHtml(statusText)}</span>
+      </div>
+      <div class="chip-grid" role="group" aria-label="Selector de ${escapeHtml(label)}">
+        ${chipsHtml}
+      </div>
+    </div>
+  `;
+}
+
 function renderModulos() {
   const tab = TABS.find((t) => t.key === state.meta.activeTab) || TABS[0];
   const container = document.getElementById('modulesContainer');
@@ -1595,14 +1926,24 @@ function renderModulos() {
   const html = tab.modulos.map((m) => {
     const draft = state.borradores[m.id] || crearBorradorVacio(m.id);
     const fotosCount = fotosListas(draft).length;
+    const faltan = fotosSinEquipo(m.id);
     const enColaCount = state.cola.filter((c) => c.moduloId === m.id).length;
     const hasSessionPdf = Boolean(state.lastPdfByModule[m.id]);
+    const hasErrorSet = Boolean(state.invalidSlots[m.id] && state.invalidSlots[m.id].size > 0);
 
     let cardClass = 'module-card';
     let badgeClass = 'module-badge';
     let badgeText = 'Sin foto';
 
-    if (fotosCount > 0) {
+    if (hasErrorSet && faltan > 0) {
+      cardClass += ' has-error';
+      badgeClass += ' err';
+      badgeText = `⚠️ Falta ${m.validatorLabel.toLowerCase()}`;
+    } else if (fotosCount > 0 && faltan > 0) {
+      cardClass += ' has-draft';
+      badgeClass += ' err';
+      badgeText = `⚠️ Falta ${m.validatorLabel.toLowerCase()}`;
+    } else if (fotosCount > 0) {
       cardClass += ' has-draft';
       badgeClass += ' draft';
       badgeText = `⚠️ ${fotosCount} foto(s) local`;
@@ -1629,7 +1970,10 @@ function renderModulos() {
 
     const slotsHtml = draft.slots.map((slot, idx) => {
       const filled = Boolean(slot.base64);
+      const isInvalid = slotEsInvalido(m.id, slot.id);
       const canRemoveSlot = draft.slots.length > 1;
+      const eqTag = slot.equipo ? `<span class="slot-eq-tag">${escapeHtml(slot.equipo)}</span>` : '';
+
       const previewHtml = filled
         ? `
           <div class="preview-wrap">
@@ -1650,9 +1994,9 @@ function renderModulos() {
         : '';
 
       return `
-        <div class="slot-box ${filled ? 'filled' : ''}">
+        <div class="slot-box ${filled ? 'filled' : ''} ${isInvalid ? 'has-error' : ''}" data-modulo="${m.id}" data-slot="${slot.id}">
           <div class="slot-top">
-            <span class="slot-label">Foto ${idx + 1}</span>
+            <span class="slot-label">Foto ${idx + 1} ${eqTag}</span>
             <div style="display:flex;gap:6px;align-items:center;">
               ${filled
                 ? `<button type="button" class="btn btn-danger-ghost" data-action="clear-photo" data-modulo="${m.id}" data-slot="${slot.id}">Quitar foto</button>`
@@ -1664,6 +2008,8 @@ function renderModulos() {
               }
             </div>
           </div>
+
+          ${renderValidadorSlotHtml(m, slot)}
 
           ${previewHtml}
 
@@ -1712,8 +2058,14 @@ function renderModulos() {
       <article class="${cardClass}" id="card-${m.id}">
         <div class="module-head">
           <div class="module-title-row">
-            <h2 class="module-title">${escapeHtml(m.nombre)}</h2>
-            <span class="${badgeClass}">${badgeText}</span>
+            <div class="module-title-group">
+              <div class="module-icon" aria-hidden="true">${tab.icon}</div>
+              <div class="module-heading-text">
+                <span class="module-eyebrow">${escapeHtml(tab.area)}</span>
+                <h2 class="module-title">${escapeHtml(m.nombre)}</h2>
+              </div>
+            </div>
+            <span class="${badgeClass}">${escapeHtml(badgeText)}</span>
           </div>
           ${lastSentHtml}
         </div>
@@ -1822,9 +2174,10 @@ function abrirLightbox(moduloId, slotId) {
   const slot = draft.slots.find((s) => s.id === slotId);
   if (!slot || !slot.base64) return;
 
+  const eq = slot.equipo ? ` (${slot.equipo})` : '';
   document.getElementById('lightboxImg').src = slot.base64;
   document.getElementById('lightboxCaption').textContent =
-    `${draft.modulo} · ${slot.width}×${slot.height} px · ~${slot.pesoKB} KB` +
+    `${draft.modulo}${eq} · ${slot.width}×${slot.height} px · ~${slot.pesoKB} KB` +
     (slot.observacion ? ` — ${slot.observacion}` : '');
   document.getElementById('lightbox').classList.remove('hidden');
 }
