@@ -46,7 +46,7 @@ html, body {
 }
 
 body {
-  padding-bottom: 116px;
+  padding-bottom: 120px;
 }
 
 .hidden {
@@ -738,16 +738,6 @@ body {
   gap: 6px;
 }
 
-.legacy-warn {
-  background: var(--warn-soft);
-  border: 1px solid #FCD34D;
-  color: var(--warn-text);
-  border-radius: 9px;
-  padding: 7px 9px;
-  font-size: 0.75rem;
-  font-weight: 700;
-}
-
 .legacy-assign-select {
   border: 1.5px solid var(--warn);
   border-radius: 8px;
@@ -934,17 +924,12 @@ body {
   gap: 8px;
 }
 
-.module-send-row {
+.module-clean-row {
   display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
-.module-send-row .btn-primary {
-  flex: 1 1 170px;
-}
-
-/* Barra inferior fija */
+/* Barra inferior fija por pestaña */
 .bottom-bar {
   position: fixed;
   bottom: 0;
@@ -954,7 +939,7 @@ body {
   background: rgba(255, 255, 255, 0.97);
   backdrop-filter: blur(10px);
   border-top: 2px solid var(--polar-border);
-  box-shadow: 0 -6px 18px rgba(0, 34, 71, 0.12);
+  box-shadow: 0 -6px 18px rgba(0, 34, 71, 0.14);
   padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
 }
 
@@ -964,22 +949,45 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 9px;
 }
 
 .bottom-summary {
   display: flex;
   flex-direction: column;
-  font-size: 0.83rem;
+  font-size: 0.82rem;
+  min-width: 0;
 }
 
 .bottom-summary strong {
   color: var(--polar-dark);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bottom-summary span {
   color: var(--muted);
-  font-size: 0.74rem;
+  font-size: 0.72rem;
+  line-height: 1.25;
+}
+
+.bottom-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.bottom-actions .btn-sm {
+  padding: 11px 10px;
+  font-size: 0.8rem;
+}
+
+.bottom-actions .btn-primary {
+  padding: 11px 13px;
+  font-size: 0.85rem;
+  white-space: nowrap;
 }
 
 /* Créditos */
@@ -1069,6 +1077,31 @@ body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.pdf-tab-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pdf-switch-btn {
+  flex: 1 1 90px;
+  border: 1.5px solid var(--polar-border);
+  background: #F4F8FC;
+  color: var(--polar-dark);
+  border-radius: 9px;
+  padding: 7px 8px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.pdf-switch-btn.active {
+  background: var(--polar-blue);
+  color: #FFFFFF;
+  border-color: var(--polar-blue);
 }
 
 .pdf-info-box {
