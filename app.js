@@ -3,17 +3,18 @@
  *  FRONTEND PWA: AUTOCONTROL (Empresas Polar)
  *  Créditos: Christian Silva, Rober Aparicio,
  *            Evelia Colmenarez, Rafael Torres y Carlos Betancourd
- *  Versión: 1.4 (Diciembre 2026) — PDF consolidado por pestaña (cuadrícula 2×2)
+ *  Versión: 1.5 (Diciembre 2026) — Un solo botón Enviar + Fixes cámara/Empaque
  * ============================================================
  */
 
 const CONFIG = {
-  APP_VERSION: 'v1.4',
+  APP_VERSION: 'v1.5',
   SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbw6AuJCfQLZJ85Sl88c1AbTPTbELa1zxfXcqXRBXmIkW5gq5-2oTK6FZXabTwFVzV0/exec',
   MAX_IMAGE_SIDE: 1280,   // Resolución óptima para leer formatos y pesar poco
   JPEG_QUALITY: 0.72,     // Peso típico resultante: ~100–220 KB por foto
   SEND_TIMEOUT_MS: 45000,
-  PDF_ITEMS_PER_PAGE: 4,  // Cuadrícula compacta 2×2 (1 foto grande, 2 apiladas, 3–4 en cuadrícula)
+  IDB_TIMEOUT_MS: 4000,
+  PDF_ITEMS_PER_PAGE: 4,  // Cuadrícula compacta 2×2 por hoja
   META_KEY: 'autocontrol_polar_meta_v1',
   DB_NAME: 'autocontrol_polar_db',
   DB_VERSION: 1
@@ -88,6 +89,7 @@ TABS.forEach((tab) => {
 let db = null;
 let saveObsTimer = null;
 let deferredInstallPrompt = null;
+const dirtyModules = new Set();
 
 const state = {
   meta: {
@@ -100,32 +102,45 @@ const state = {
   cola: [],
   invalidEquipos: {},     // moduloId -> Set(equipo | '__LEGACY__')
   isSending: false,
-  lastPdf: null,          // PDF actualmente abierto en el modal
-  lastPdfByTab: {}        // tabKey -> { tabKey, area, blob, fileName, whatsappText, statusText, photoCount, pages, sizeKB }
+  lastPdf: null,
+  lastPdfByTab: {}
 };
 
 /* ================= INICIALIZACIÓN ================= */
 
+function $(id) {
+  return document.getElementById(id);
+}
+
+function on(id, event, handler) {
+  const el = $(id);
+  if (el) el.addEventListener(event, handler);
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
-  document.getElementById('versionBadge').textContent = CONFIG.APP_VERSION;
+  const vBadge = $('versionBadge');
+  if (vBadge) vBadge.textContent = CONFIG.APP_VERSION;
+
   registrarServiceWorker();
   configurarInstaladorPWA();
   solicitarPersistenciaAlmacenamiento();
 
   cargarMetaLocal();
   sincronizarControlesMeta();
+  inicializarBorradoresEnMemoria();
   enlazarEventosGlobales();
   actualizarEstadoRed();
+
+  // Render inmediato para que pestañas y botones respondan desde el primer instante
+  renderTodo();
 
   try {
     db = await abrirBD();
     await cargarBorradoresYCola();
+    renderTodo();
   } catch (err) {
-    mostrarToast('⚠️ No se pudo abrir el almacenamiento local del navegador.', 'warn', 4500);
-    inicializarBorradoresEnMemoria();
+    mostrarToast('⚠️ Almacenamiento local limitado en este navegador.', 'warn', 4000);
   }
-
-  renderTodo();
 });
 
 function registrarServiceWorker() {
@@ -152,7 +167,7 @@ function estaInstaladaComoApp() {
 }
 
 function configurarInstaladorPWA() {
-  const btn = document.getElementById('btnInstallApp');
+  const btn = $('btnInstallApp');
   if (!btn) return;
 
   if (estaInstaladaComoApp()) {
@@ -191,7 +206,9 @@ function configurarInstaladorPWA() {
 function abrirGuiaInstalacion() {
   const ua = navigator.userAgent || '';
   const isIOS = /iPad|iPhone|iPod/.test(ua);
-  const body = document.getElementById('installModalBody');
+  const body = $('installModalBody');
+  const modal = $('installModal');
+  if (!body || !modal) return;
 
   if (isIOS) {
     body.innerHTML = `
@@ -200,7 +217,7 @@ function abrirGuiaInstalacion() {
         <li>Toca el botón <strong>Compartir</strong> (cuadro con flecha hacia arriba).</li>
         <li>Elige <strong>Agregar a pantalla de inicio</strong> y pulsa <strong>Agregar</strong>.</li>
       </ol>
-      <p class="modal-tip">Si el ícono sale genérico, asegúrate de haber subido <code>apple-touch-icon.png</code> a tu repositorio en GitHub.</p>
+      <p class="modal-tip">Si el ícono sale genérico, confirma que <code>apple-touch-icon.png</code> esté en la raíz de GitHub.</p>
     `;
   } else {
     body.innerHTML = `
@@ -209,15 +226,16 @@ function abrirGuiaInstalacion() {
         <li>Toca el menú <strong>⋮</strong> (arriba a la derecha).</li>
         <li>Selecciona <strong>Instalar aplicación</strong> o <strong>Agregar a pantalla principal</strong>.</li>
       </ol>
-      <p class="modal-tip">Para que Chrome habilite el ícono oficial, confirma que subiste <code>icon-192.png</code>, <code>icon-512.png</code> e <code>icon-maskable-512.png</code> a la raíz de GitHub.</p>
+      <p class="modal-tip">Confirma que <code>icon-192.png</code>, <code>icon-512.png</code> e <code>icon-maskable-512.png</code> estén subidos a la raíz de GitHub.</p>
     `;
   }
 
-  document.getElementById('installModal').classList.remove('hidden');
+  modal.classList.remove('hidden');
 }
 
 function cerrarGuiaInstalacion() {
-  document.getElementById('installModal').classList.add('hidden');
+  const modal = $('installModal');
+  if (modal) modal.classList.add('hidden');
 }
 
 /* ================= UTILIDADES ================= */
@@ -278,7 +296,7 @@ function moduloUsaValidador(moduloId) {
 
 function ordenarEquipos(info, lista) {
   const validos = new Set(info.validatorOptions || []);
-  const unicos = [...new Set((lista || []).filter((eq) => validos.has(eq)))];
+  const unicos = [...new Set((lista || []).map((v) => String(v || '').trim()).filter((eq) => validos.has(eq)))];
   return unicos.sort(
     (a, b) => info.validatorOptions.indexOf(a) - info.validatorOptions.indexOf(b)
   );
@@ -322,7 +340,7 @@ function inicializarBorradoresEnMemoria() {
 
 function fotosListas(draft) {
   if (!draft || !Array.isArray(draft.slots)) return [];
-  return draft.slots.filter((s) => Boolean(s.base64));
+  return draft.slots.filter((s) => Boolean(s && s.base64));
 }
 
 function slotsDeEquipo(draft, equipo) {
@@ -331,7 +349,7 @@ function slotsDeEquipo(draft, equipo) {
 }
 
 function fotosDeEquipo(draft, equipo) {
-  return slotsDeEquipo(draft, equipo).filter((s) => Boolean(s.base64));
+  return slotsDeEquipo(draft, equipo).filter((s) => Boolean(s && s.base64));
 }
 
 function slotsHuerfanos(moduloId) {
@@ -339,7 +357,7 @@ function slotsHuerfanos(moduloId) {
   const draft = state.borradores[moduloId];
   if (!draft || !Array.isArray(draft.slots)) return [];
   return draft.slots.filter(
-    (s) => !String(s.equipo || '').trim() && (Boolean(s.base64) || String(s.observacion || '').trim().length > 0)
+    (s) => s && !String(s.equipo || '').trim() && (Boolean(s.base64) || String(s.observacion || '').trim().length > 0)
   );
 }
 
@@ -350,7 +368,7 @@ function tieneContenido(draft) {
   }
   if (!Array.isArray(draft.slots)) return false;
   return draft.slots.some(
-    (s) => Boolean(s.base64) || String(s.observacion || '').trim().length > 0
+    (s) => s && (Boolean(s.base64) || String(s.observacion || '').trim().length > 0)
   );
 }
 
@@ -395,61 +413,84 @@ function guardarMetaLocal() {
   indicadorGuardado('💾 Guardado', false);
 }
 
-function abrirBD() {
+function conTimeout(promesa, ms) {
   return new Promise((resolve, reject) => {
-    if (!('indexedDB' in window)) {
-      reject(new Error('IndexedDB no disponible'));
-      return;
-    }
-    const req = indexedDB.open(CONFIG.DB_NAME, CONFIG.DB_VERSION);
-    req.onupgradeneeded = (e) => {
-      const database = e.target.result;
-      if (!database.objectStoreNames.contains('borradores')) {
-        database.createObjectStore('borradores', { keyPath: 'moduloId' });
-      }
-      if (!database.objectStoreNames.contains('cola')) {
-        database.createObjectStore('cola', { keyPath: 'idEnvio' });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    const t = setTimeout(() => reject(new Error('Tiempo agotado')), ms);
+    promesa.then(
+      (val) => { clearTimeout(t); resolve(val); },
+      (err) => { clearTimeout(t); reject(err); }
+    );
   });
+}
+
+function abrirBD() {
+  return conTimeout(
+    new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) {
+        reject(new Error('IndexedDB no disponible'));
+        return;
+      }
+      const req = indexedDB.open(CONFIG.DB_NAME, CONFIG.DB_VERSION);
+      req.onupgradeneeded = (e) => {
+        const database = e.target.result;
+        if (!database.objectStoreNames.contains('borradores')) {
+          database.createObjectStore('borradores', { keyPath: 'moduloId' });
+        }
+        if (!database.objectStoreNames.contains('cola')) {
+          database.createObjectStore('cola', { keyPath: 'idEnvio' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    }),
+    CONFIG.IDB_TIMEOUT_MS
+  );
 }
 
 function idbGetAll(storeName) {
-  return new Promise((resolve, reject) => {
-    if (!db) return resolve([]);
-    const tx = db.transaction(storeName, 'readonly');
-    const req = tx.objectStore(storeName).getAll();
-    req.onsuccess = () => resolve(req.result || []);
-    req.onerror = () => reject(req.error);
-  });
+  return conTimeout(
+    new Promise((resolve, reject) => {
+      if (!db) return resolve([]);
+      const tx = db.transaction(storeName, 'readonly');
+      const req = tx.objectStore(storeName).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    }),
+    CONFIG.IDB_TIMEOUT_MS
+  );
 }
 
 function idbPut(storeName, value) {
-  return new Promise((resolve, reject) => {
-    if (!db) return resolve();
-    const tx = db.transaction(storeName, 'readwrite');
-    const req = tx.objectStore(storeName).put(value);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
-  });
+  return conTimeout(
+    new Promise((resolve, reject) => {
+      if (!db) return resolve();
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Error de escritura'));
+      tx.onabort = () => reject(tx.error || new Error('Escritura cancelada'));
+      tx.objectStore(storeName).put(value);
+    }),
+    CONFIG.IDB_TIMEOUT_MS
+  );
 }
 
 function idbDelete(storeName, key) {
-  return new Promise((resolve, reject) => {
-    if (!db) return resolve();
-    const tx = db.transaction(storeName, 'readwrite');
-    const req = tx.objectStore(storeName).delete(key);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
-  });
+  return conTimeout(
+    new Promise((resolve, reject) => {
+      if (!db) return resolve();
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Error al borrar'));
+      tx.objectStore(storeName).delete(key);
+    }),
+    CONFIG.IDB_TIMEOUT_MS
+  );
 }
 
 async function cargarBorradoresYCola() {
   const [borradoresArr, colaArr] = await Promise.all([
-    idbGetAll('borradores'),
-    idbGetAll('cola')
+    idbGetAll('borradores').catch(() => []),
+    idbGetAll('cola').catch(() => [])
   ]);
 
   borradoresArr.forEach((b) => {
@@ -514,80 +555,138 @@ async function cargarBorradoresYCola() {
     : [];
 }
 
-async function guardarBorrador(moduloId) {
+function guardarBorradorEnFondo(moduloId) {
   const draft = state.borradores[moduloId];
-  if (!draft) return;
+  if (!draft) return Promise.resolve();
   draft.actualizadoEn = Date.now();
+  dirtyModules.add(moduloId);
   indicadorGuardado('Guardando...', true);
-  try {
-    await idbPut('borradores', draft);
-    indicadorGuardado('💾 Guardado', false);
-  } catch (err) {
-    indicadorGuardado('⚠️ Sin espacio local', true);
-    mostrarToast('⚠️ No se pudo guardar el borrador en el teléfono.', 'warn');
+
+  if (!db) {
+    indicadorGuardado('⚠️ Solo memoria', true);
+    return Promise.resolve();
   }
+
+  return idbPut('borradores', draft)
+    .then(() => {
+      dirtyModules.delete(moduloId);
+      indicadorGuardado('💾 Guardado', false);
+    })
+    .catch(() => {
+      indicadorGuardado('⚠️ Sin espacio local', true);
+    });
 }
 
 /* ================= COMPRESIÓN DE IMÁGENES ================= */
 
-function comprimirImagen(file) {
+function esArchivoImagenValido(file) {
+  if (!file) return false;
+  const type = String(file.type || '').toLowerCase();
+  if (type.startsWith('image/')) return true;
+  if (type === '') return true; // Algunos Android/cámaras omiten MIME type
+  return /\.(jpe?g|png|webp|gif|heic|heif|bmp)$/i.test(String(file.name || ''));
+}
+
+function dibujarEnCanvasYExportar(source, srcW, srcH) {
+  if (!srcW || !srcH) {
+    throw new Error('Dimensiones de imagen no válidas.');
+  }
+
+  let w = srcW;
+  let h = srcH;
+  const ladoMayor = Math.max(w, h);
+  if (ladoMayor > CONFIG.MAX_IMAGE_SIDE) {
+    const escala = CONFIG.MAX_IMAGE_SIDE / ladoMayor;
+    w = Math.max(1, Math.round(w * escala));
+    h = Math.max(1, Math.round(h * escala));
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('No se pudo inicializar el procesador de imagen.');
+  }
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(source, 0, 0, w, h);
+
+  const dataUrl = canvas.toDataURL('image/jpeg', CONFIG.JPEG_QUALITY);
+  if (!dataUrl || !dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.length < 100) {
+    throw new Error('No se pudo comprimir la foto.');
+  }
+
+  const commaIdx = dataUrl.indexOf(',');
+  const b64Len = commaIdx >= 0 ? dataUrl.length - commaIdx - 1 : dataUrl.length;
+  const pesoKB = Math.max(1, Math.round((b64Len * 3) / 4 / 1024));
+
+  return { base64: dataUrl, mimeType: 'image/jpeg', pesoKB, width: w, height: h };
+}
+
+function cargarImagenDesdeSrc(src, cleanup) {
   return new Promise((resolve, reject) => {
-    if (!file || !file.type.startsWith('image/')) {
-      reject(new Error('Selecciona un archivo de imagen válido.'));
-      return;
-    }
-
-    const objectUrl = URL.createObjectURL(file);
     const img = new Image();
-
     img.onload = () => {
       try {
-        let { naturalWidth: w, naturalHeight: h } = img;
-        if (!w || !h) {
-          throw new Error('Dimensiones de imagen no válidas.');
-        }
-
-        const ladoMayor = Math.max(w, h);
-        if (ladoMayor > CONFIG.MAX_IMAGE_SIDE) {
-          const escala = CONFIG.MAX_IMAGE_SIDE / ladoMayor;
-          w = Math.round(w * escala);
-          h = Math.round(h * escala);
-        }
-
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-
-        const dataUrl = canvas.toDataURL('image/jpeg', CONFIG.JPEG_QUALITY);
-        const commaIdx = dataUrl.indexOf(',');
-        const b64Len = commaIdx >= 0 ? dataUrl.length - commaIdx - 1 : dataUrl.length;
-        const pesoKB = Math.max(1, Math.round((b64Len * 3) / 4 / 1024));
-
-        URL.revokeObjectURL(objectUrl);
-        resolve({
-          base64: dataUrl,
-          mimeType: 'image/jpeg',
-          pesoKB,
-          width: w,
-          height: h
-        });
+        const res = dibujarEnCanvasYExportar(img, img.naturalWidth, img.naturalHeight);
+        if (cleanup) cleanup();
+        resolve(res);
       } catch (err) {
-        URL.revokeObjectURL(objectUrl);
+        if (cleanup) cleanup();
         reject(err);
       }
     };
-
     img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error('No se pudo procesar la imagen seleccionada.'));
+      if (cleanup) cleanup();
+      reject(new Error('No se pudo leer la foto seleccionada.'));
     };
-
-    img.src = objectUrl;
+    img.src = src;
   });
+}
+
+function leerArchivoComoDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Error al leer el archivo de imagen.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function comprimirImagen(file) {
+  if (!esArchivoImagenValido(file)) {
+    throw new Error('Selecciona un archivo de imagen válido.');
+  }
+
+  // 1) Intentar createImageBitmap (respeta rotación EXIF en Android/iOS)
+  if (typeof window.createImageBitmap === 'function') {
+    try {
+      const bitmap = await window.createImageBitmap(file);
+      try {
+        return dibujarEnCanvasYExportar(bitmap, bitmap.width, bitmap.height);
+      } finally {
+        if (bitmap.close) bitmap.close();
+      }
+    } catch (e) {
+      // Continuar al respaldo
+    }
+  }
+
+  // 2) Respaldo con Object URL
+  if (window.URL && URL.createObjectURL) {
+    try {
+      const objUrl = URL.createObjectURL(file);
+      return await cargarImagenDesdeSrc(objUrl, () => URL.revokeObjectURL(objUrl));
+    } catch (e) {
+      // Continuar al respaldo FileReader
+    }
+  }
+
+  // 3) Respaldo final con FileReader Data URL
+  const rawDataUrl = await leerArchivoComoDataUrl(file);
+  return await cargarImagenDesdeSrc(rawDataUrl, null);
 }
 
 /* ================= GENERADOR PDF 1.4 COMPACTO POR PESTAÑA ================= */
@@ -732,19 +831,26 @@ function dividirEnPaginas(items, perPage) {
   return paginas;
 }
 
-/**
- * Genera 1 PDF consolidado por pestaña (tamaño Carta 612 × 792 pt):
- * - Si una página tiene 1 foto: vista grande completa
- * - Si una página tiene 2 fotos: 2 bloques apilados (foto izquierda + observación derecha)
- * - Si una página tiene 3 o 4 fotos: cuadrícula compacta 2×2
- */
 function generarPdfBlob(report) {
-  const items = report.items || [];
-  if (items.length === 0) {
-    throw new Error('No hay fotos para generar el PDF.');
+  const validItems = [];
+  for (const item of (report.items || [])) {
+    if (!item || !item.base64) continue;
+    try {
+      const jpegBytes = dataUrlToBytes(item.base64);
+      if (!jpegBytes || jpegBytes.length < 10) continue;
+      const dims = readJpegSize(jpegBytes) || {
+        width: Number(item.width) || 1280,
+        height: Number(item.height) || 960
+      };
+      validItems.push({ item, jpegBytes, dims });
+    } catch (e) {}
   }
 
-  const paginasItems = dividirEnPaginas(items, CONFIG.PDF_ITEMS_PER_PAGE);
+  if (validItems.length === 0) {
+    throw new Error('No hay fotos válidas para generar el PDF.');
+  }
+
+  const paginasItems = dividirEnPaginas(validItems, CONFIG.PDF_ITEMS_PER_PAGE);
   const totalPages = paginasItems.length;
   const pageIds = [];
   const objDefs = [];
@@ -811,18 +917,14 @@ function generarPdfBlob(report) {
     c += pdfText('F1', 9.5, 180, 684, wrapText(report.supervisor || 'Sin especificar', 36, 1)[0] || '');
     c += '0.000 0.231 0.443 rg\n';
     c += pdfText('F2', 9.5, 392, 684, report.area || '');
-    c += pdfText('F2', 9.5, 512, 684, `${items.length} foto(s)`);
+    c += pdfText('F2', 9.5, 512, 684, `${validItems.length} foto(s)`);
 
-    // 3. Dibujar tarjetas según cantidad de items en esta página
+    // 3. Dibujar tarjetas según cantidad en la página
     const count = pageItems.length;
 
-    pageItems.forEach((item, localIdx) => {
+    pageItems.forEach((entry, localIdx) => {
       globalIdx++;
-      const jpegBytes = dataUrlToBytes(item.base64);
-      const dims = readJpegSize(jpegBytes) || {
-        width: Number(item.width) || 1280,
-        height: Number(item.height) || 960
-      };
+      const { item, jpegBytes, dims } = entry;
 
       const imgId = nextId++;
       const imgName = `Im${globalIdx}`;
@@ -843,14 +945,11 @@ function generarPdfBlob(report) {
       const obsTxt = String(item.observacion || '').trim();
 
       if (count === 1) {
-        // ===== VISTA GRANDE (1 foto en la página) =====
         const cx = 30, cy = 48, cw = 552, ch = 616;
         c += `1 1 1 rg 0.720 0.810 0.900 RG 1 w ${cx} ${cy} ${cw} ${ch} re B\n`;
-
-        // Encabezado de tarjeta
         c += `0.000 0.176 0.353 rg ${cx} ${cy + ch - 44} ${cw} 44 re f\n`;
         c += '0.729 0.902 0.992 rg\n';
-        c += pdfText('F2', 7.2, cx + 12, cy + ch - 14, `FOTO ${globalIdx} DE ${items.length}`);
+        c += pdfText('F2', 7.2, cx + 12, cy + ch - 14, `FOTO ${globalIdx} DE ${validItems.length}`);
 
         if (equipoTxt) {
           c += `1 1 1 rg ${cx + cw - 86} ${cy + ch - 30} 74 18 re f\n`;
@@ -867,11 +966,9 @@ function generarPdfBlob(report) {
           c += pdfText('F2', 9.5, cx + 12, cy + ch - 38, mLines[1]);
         }
 
-        // Imagen grande
         c += `1 1 1 rg 0.820 0.875 0.930 RG 0.8 w ${cx + 10} ${cy + 96} ${cw - 20} ${ch - 150} re B\n`;
         c += dibujarImagenAjustada(imgName, dims, cx + 10, cy + 96, cw - 20, ch - 150);
 
-        // Observación
         c += `0.972 0.984 0.996 rg 0.773 0.851 0.925 RG 0.8 w ${cx + 10} ${cy + 10} ${cw - 20} 76 re B\n`;
         c += '0.000 0.231 0.443 rg\n';
         c += pdfText('F2', 8.0, cx + 18, cy + 72, 'OBSERVACIÓN:');
@@ -886,7 +983,6 @@ function generarPdfBlob(report) {
         }
 
       } else if (count === 2) {
-        // ===== 2 FOTOS APILADAS (foto izquierda + observación derecha) =====
         const cx = 30;
         const cw = 552;
         const ch = 302;
@@ -902,7 +998,7 @@ function generarPdfBlob(report) {
         }
 
         c += '0.729 0.902 0.992 rg\n';
-        c += pdfText('F2', 7.5, cx + cw - 48, cy + ch - 19, `#${globalIdx}/${items.length}`);
+        c += pdfText('F2', 7.5, cx + cw - 48, cy + ch - 19, `#${globalIdx}/${validItems.length}`);
 
         c += '1 1 1 rg\n';
         const mLines = wrapText(item.modulo || '', equipoTxt ? 62 : 76, 2);
@@ -913,11 +1009,9 @@ function generarPdfBlob(report) {
           c += pdfText('F2', 8.2, cx + 10, cy + ch - 25, mLines[1]);
         }
 
-        // Imagen izquierda
         c += `1 1 1 rg 0.820 0.875 0.930 RG 0.8 w ${cx + 10} ${cy + 8} 328 ${ch - 48} re B\n`;
         c += dibujarImagenAjustada(imgName, dims, cx + 10, cy + 8, 328, ch - 48);
 
-        // Observación derecha
         c += `0.972 0.984 0.996 rg 0.773 0.851 0.925 RG 0.8 w ${cx + 348} ${cy + 8} 194 ${ch - 48} re B\n`;
         c += '0.000 0.231 0.443 rg\n';
         c += pdfText('F2', 7.8, cx + 356, cy + 244, 'OBSERVACIÓN:');
@@ -932,7 +1026,6 @@ function generarPdfBlob(report) {
         }
 
       } else {
-        // ===== CUADRÍCULA COMPACTA 2×2 (3 o 4 fotos por página) =====
         const col = localIdx % 2;
         const row = Math.floor(localIdx / 2);
         const cw = 270;
@@ -943,9 +1036,8 @@ function generarPdfBlob(report) {
         c += `1 1 1 rg 0.720 0.810 0.900 RG 1 w ${cx} ${cy} ${cw} ${ch} re B\n`;
         c += `0.000 0.176 0.353 rg ${cx} ${cy + ch - 40} ${cw} 40 re f\n`;
 
-        // Línea superior del header de mini-tarjeta
         c += '0.729 0.902 0.992 rg\n';
-        c += pdfText('F2', 6.8, cx + 8, cy + ch - 12, `FOTO #${globalIdx} DE ${items.length}`);
+        c += pdfText('F2', 6.8, cx + 8, cy + ch - 12, `FOTO #${globalIdx} DE ${validItems.length}`);
 
         if (equipoTxt) {
           c += `1 1 1 rg ${cx + cw - 66} ${cy + ch - 16} 58 13 re f\n`;
@@ -953,7 +1045,6 @@ function generarPdfBlob(report) {
           c += pdfText('F2', 7.3, cx + cw - 60, cy + ch - 12, wrapText(equipoTxt, 9, 1)[0] || equipoTxt);
         }
 
-        // Nombre del módulo (hasta 2 líneas)
         c += '1 1 1 rg\n';
         const mLines = wrapText(item.modulo || '', 48, 2);
         if (mLines.length === 1) {
@@ -963,11 +1054,9 @@ function generarPdfBlob(report) {
           c += pdfText('F2', 7.1, cx + 8, cy + ch - 33, mLines[1]);
         }
 
-        // Marco de foto
         c += `1 1 1 rg 0.820 0.875 0.930 RG 0.7 w ${cx + 8} ${cy + 68} ${cw - 16} 186 re B\n`;
         c += dibujarImagenAjustada(imgName, dims, cx + 8, cy + 68, cw - 16, 186);
 
-        // Cuadro compacto de observación
         c += `0.972 0.984 0.996 rg 0.773 0.851 0.925 RG 0.7 w ${cx + 8} ${cy + 8} ${cw - 16} 54 re B\n`;
         c += '0.000 0.231 0.443 rg\n';
         c += pdfText('F2', 6.4, cx + 13, cy + 51, 'OBSERVACIÓN:');
@@ -1061,7 +1150,8 @@ function generarPdfBlob(report) {
 
   return {
     blob: new Blob(chunks, { type: 'application/pdf' }),
-    totalPages
+    totalPages,
+    photoCount: validItems.length
   };
 }
 
@@ -1077,9 +1167,8 @@ function construirTextoWhatsApp(report) {
     lineas.push(`🆔 Registro: ${report.idEnvio}`);
   }
   lineas.push(`📌 Estado: ${report.estadoTexto}`);
-  lineas.push(`📸 Fotos: ${report.items.length} (${report.totalPages} pág. en PDF)`);
+  lineas.push(`📸 Fotos: ${report.photoCount} (${report.totalPages} pág. en PDF)`);
 
-  // Agrupar por módulo para mostrar resumen limpio
   const porModulo = new Map();
   report.items.forEach((x) => {
     if (!porModulo.has(x.modulo)) porModulo.set(x.modulo, []);
@@ -1111,10 +1200,10 @@ function prepararYMostrarPdfPestana(tabKey, report) {
     const tab = TAB_MAP.get(tabKey);
     const fechaHoraGen = `${fechaLocalHoy()} ${horaActualCorta()}`;
     const enriched = { ...report, area: tab ? tab.area : report.area, fechaHoraGen };
-    const { blob, totalPages } = generarPdfBlob(enriched);
+    const { blob, totalPages, photoCount } = generarPdfBlob(enriched);
     const sizeKB = Math.max(1, Math.round(blob.size / 1024));
     const fileName = `${limpiarParaArchivo(enriched.nombreBase)}.pdf`;
-    const whatsappText = construirTextoWhatsApp({ ...enriched, totalPages });
+    const whatsappText = construirTextoWhatsApp({ ...enriched, totalPages, photoCount });
 
     const pdfObj = {
       tabKey,
@@ -1123,7 +1212,7 @@ function prepararYMostrarPdfPestana(tabKey, report) {
       fileName,
       whatsappText,
       statusText: enriched.estadoTexto,
-      photoCount: enriched.items.length,
+      photoCount,
       pages: totalPages,
       sizeKB
     };
@@ -1131,7 +1220,8 @@ function prepararYMostrarPdfPestana(tabKey, report) {
     state.lastPdfByTab[tabKey] = pdfObj;
     state.lastPdf = pdfObj;
 
-    document.getElementById('btnLastPdf').classList.remove('hidden');
+    const btnLast = $('btnLastPdf');
+    if (btnLast) btnLast.classList.remove('hidden');
     abrirModalPdf(pdfObj);
   } catch (err) {
     mostrarToast(`❌ No se pudo generar el PDF: ${err.message || err}`, 'err', 4500);
@@ -1139,7 +1229,8 @@ function prepararYMostrarPdfPestana(tabKey, report) {
 }
 
 function renderPdfTabSwitcher(activeTabKey) {
-  const box = document.getElementById('pdfTabSwitcher');
+  const box = $('pdfTabSwitcher');
+  if (!box) return;
   const disponibles = TABS.filter((t) => Boolean(state.lastPdfByTab[t.key]));
 
   if (disponibles.length <= 1) {
@@ -1165,11 +1256,18 @@ function abrirModalPdf(pdfObj) {
   if (!pdfObj) return;
   state.lastPdf = pdfObj;
 
-  document.getElementById('pdfModalTitle').textContent = `📄 PDF de ${pdfObj.area} listo`;
-  document.getElementById('pdfModalStatus').textContent = pdfObj.statusText;
-  document.getElementById('pdfFileName').textContent = pdfObj.fileName;
-  document.getElementById('pdfFileMeta').textContent =
-    `${pdfObj.photoCount} foto(s) en ${pdfObj.pages} página(s) · ~${pdfObj.sizeKB} KB`;
+  const title = $('pdfModalTitle');
+  const status = $('pdfModalStatus');
+  const name = $('pdfFileName');
+  const meta = $('pdfFileMeta');
+  const tip = $('pdfShareTip');
+  const modal = $('pdfModal');
+  if (!modal) return;
+
+  if (title) title.textContent = `📄 PDF de ${pdfObj.area} listo`;
+  if (status) status.textContent = pdfObj.statusText;
+  if (name) name.textContent = pdfObj.fileName;
+  if (meta) meta.textContent = `${pdfObj.photoCount} foto(s) en ${pdfObj.pages} página(s) · ~${pdfObj.sizeKB} KB`;
 
   renderPdfTabSwitcher(pdfObj.tabKey);
 
@@ -1179,16 +1277,18 @@ function abrirModalPdf(pdfObj) {
     canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [testFile] }));
   } catch (e) {}
 
-  const tip = document.getElementById('pdfShareTip');
-  tip.innerHTML = canShareFile
-    ? 'Al pulsar <strong>Compartir PDF por WhatsApp</strong> se abrirá el menú de tu teléfono con el archivo PDF adjunto. Elige WhatsApp y tu grupo o contacto.'
-    : 'Tu navegador no permite adjuntar el PDF directamente desde la web. Pulsa <strong>Descargar PDF</strong> y luego compártelo desde WhatsApp como documento.';
+  if (tip) {
+    tip.innerHTML = canShareFile
+      ? 'Al pulsar <strong>Compartir PDF por WhatsApp</strong> se abrirá el menú de tu teléfono con el archivo PDF adjunto. Elige WhatsApp y tu grupo o contacto.'
+      : 'Tu navegador no permite adjuntar el PDF directamente desde la web. Pulsa <strong>Descargar PDF</strong> y luego compártelo desde WhatsApp como documento.';
+  }
 
-  document.getElementById('pdfModal').classList.remove('hidden');
+  modal.classList.remove('hidden');
 }
 
 function cerrarModalPdf() {
-  document.getElementById('pdfModal').classList.add('hidden');
+  const modal = $('pdfModal');
+  if (modal) modal.classList.add('hidden');
 }
 
 function descargarPdfObj(pdfObj) {
@@ -1233,23 +1333,26 @@ function abrirWhatsAppSoloTexto(pdfObj) {
 /* ================= EVENTOS GLOBALES ================= */
 
 function sincronizarControlesMeta() {
-  document.getElementById('inputFecha').value = state.meta.fecha;
-  document.getElementById('inputTurno').value = state.meta.turno;
-  document.getElementById('inputSupervisor').value = state.meta.supervisor;
+  const f = $('inputFecha');
+  const t = $('inputTurno');
+  const s = $('inputSupervisor');
+  if (f) f.value = state.meta.fecha;
+  if (t) t.value = state.meta.turno;
+  if (s) s.value = state.meta.supervisor;
 }
 
 function enlazarEventosGlobales() {
-  document.getElementById('inputFecha').addEventListener('change', (e) => {
+  on('inputFecha', 'change', (e) => {
     state.meta.fecha = e.target.value;
     guardarMetaLocal();
   });
 
-  document.getElementById('inputTurno').addEventListener('change', (e) => {
+  on('inputTurno', 'change', (e) => {
     state.meta.turno = e.target.value;
     guardarMetaLocal();
   });
 
-  document.getElementById('inputSupervisor').addEventListener('input', (e) => {
+  on('inputSupervisor', 'input', (e) => {
     state.meta.supervisor = e.target.value;
     guardarMetaLocal();
   });
@@ -1266,126 +1369,123 @@ function enlazarEventosGlobales() {
     });
   });
 
-  const container = document.getElementById('modulesContainer');
+  const container = $('modulesContainer');
+  if (container) {
+    container.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action], img[data-action]');
+      if (!btn) return;
 
-  container.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action]');
-    if (!btn) return;
+      const action = btn.dataset.action;
+      const moduloId = btn.dataset.modulo;
+      const slotId = btn.dataset.slot;
 
-    const action = btn.dataset.action;
-    const moduloId = btn.dataset.modulo;
-    const slotId = btn.dataset.slot;
+      if (action === 'toggle-equipo') {
+        toggleEquipoModulo(moduloId, btn.dataset.value || '');
+      } else if (action === 'clear-photo') {
+        quitarFotoSlot(moduloId, slotId);
+      } else if (action === 'remove-slot') {
+        eliminarSlot(moduloId, slotId);
+      } else if (action === 'add-slot') {
+        agregarSlot(moduloId, '');
+      } else if (action === 'add-slot-equipo') {
+        agregarSlot(moduloId, btn.dataset.equipo || '');
+      } else if (action === 'clear-module') {
+        limpiarBorradorModulo(moduloId);
+      } else if (action === 'zoom-photo') {
+        abrirLightbox(moduloId, slotId);
+      }
+    });
 
-    if (action === 'toggle-equipo') {
-      toggleEquipoModulo(moduloId, btn.dataset.value || '');
-    } else if (action === 'take-photo') {
-      const input = buscarFileInput(container, 'cam', moduloId, slotId);
-      if (input) input.click();
-    } else if (action === 'attach-photo') {
-      const input = buscarFileInput(container, 'file', moduloId, slotId);
-      if (input) input.click();
-    } else if (action === 'clear-photo') {
-      quitarFotoSlot(moduloId, slotId);
-    } else if (action === 'remove-slot') {
-      eliminarSlot(moduloId, slotId);
-    } else if (action === 'add-slot') {
-      agregarSlot(moduloId, '');
-    } else if (action === 'add-slot-equipo') {
-      agregarSlot(moduloId, btn.dataset.equipo || '');
-    } else if (action === 'open-tab-pdf') {
-      const tKey = btn.dataset.tab;
-      if (state.lastPdfByTab[tKey]) abrirModalPdf(state.lastPdfByTab[tKey]);
-    } else if (action === 'clear-module') {
-      limpiarBorradorModulo(moduloId);
-    } else if (action === 'zoom-photo') {
-      abrirLightbox(moduloId, slotId);
-    }
-  });
+    container.addEventListener('change', async (e) => {
+      const target = e.target;
 
-  container.addEventListener('change', async (e) => {
-    const target = e.target;
+      if (target.matches('select[data-action="assign-legacy-equipo"]')) {
+        const moduloId = target.dataset.modulo;
+        const slotId = target.dataset.slot;
+        const equipo = target.value;
+        if (equipo) asignarEquipoASlotHuerfano(moduloId, slotId, equipo);
+        return;
+      }
 
-    if (target.matches('select[data-action="assign-legacy-equipo"]')) {
+      if (!target.matches('input[type="file"][data-modulo][data-slot]')) return;
+
+      const file = target.files && target.files[0];
       const moduloId = target.dataset.modulo;
       const slotId = target.dataset.slot;
-      const equipo = target.value;
-      if (equipo) await asignarEquipoASlotHuerfano(moduloId, slotId, equipo);
-      return;
-    }
+      target.value = '';
 
-    if (!target.matches('input[type="file"][data-modulo][data-slot]')) return;
+      if (!file) return;
+      await cargarFotoEnSlot(moduloId, slotId, file);
+    });
 
-    const file = target.files && target.files[0];
-    const moduloId = target.dataset.modulo;
-    const slotId = target.dataset.slot;
-    target.value = '';
+    container.addEventListener('input', (e) => {
+      const textarea = e.target;
+      if (!textarea.matches('textarea[data-modulo][data-slot]')) return;
 
-    if (!file) return;
-    await cargarFotoEnSlot(moduloId, slotId, file);
-  });
+      const moduloId = textarea.dataset.modulo;
+      const slotId = textarea.dataset.slot;
+      const draft = state.borradores[moduloId];
+      if (!draft) return;
+      const slot = draft.slots.find((s) => s.id === slotId);
+      if (!slot) return;
 
-  container.addEventListener('input', (e) => {
-    const textarea = e.target;
-    if (!textarea.matches('textarea[data-modulo][data-slot]')) return;
+      slot.observacion = textarea.value;
+      if (tieneContenido(draft) && draft.estado !== 'borrador') {
+        draft.estado = 'borrador';
+      }
+      dirtyModules.add(moduloId);
+      indicadorGuardado('Guardando...', true);
+      clearTimeout(saveObsTimer);
+      saveObsTimer = setTimeout(() => {
+        guardarBorradorEnFondo(moduloId);
+      }, 220);
+    });
+  }
 
-    const moduloId = textarea.dataset.modulo;
-    const slotId = textarea.dataset.slot;
-    const draft = state.borradores[moduloId];
-    if (!draft) return;
-    const slot = draft.slots.find((s) => s.id === slotId);
-    if (!slot) return;
+  // Un solo botón de enviar en la barra inferior
+  on('btnSendTab', 'click', () => enviarPestana(state.meta.activeTab));
+  on('btnRetryQueue', 'click', procesarColaPendiente);
 
-    slot.observacion = textarea.value;
-    if (tieneContenido(draft) && draft.estado !== 'borrador') {
-      draft.estado = 'borrador';
-    }
-    indicadorGuardado('Guardando...', true);
-    clearTimeout(saveObsTimer);
-    saveObsTimer = setTimeout(() => {
-      guardarBorrador(moduloId);
-    }, 180);
-  });
-
-  // Botones globales de barra inferior por pestaña
-  document.getElementById('btnSendTab').addEventListener('click', () => enviarPestana(state.meta.activeTab));
-  document.getElementById('btnTabPdf').addEventListener('click', () => generarPdfBorradorPestana(state.meta.activeTab));
-  document.getElementById('btnRetryQueue').addEventListener('click', procesarColaPendiente);
-
-  document.getElementById('btnLastPdf').addEventListener('click', () => {
+  on('btnLastPdf', 'click', () => {
     const preferido = state.lastPdfByTab[state.meta.activeTab] || state.lastPdf;
     if (preferido) abrirModalPdf(preferido);
   });
 
-  document.getElementById('pdfTabSwitcher').addEventListener('click', (e) => {
+  on('pdfTabSwitcher', 'click', (e) => {
     const btn = e.target.closest('[data-pdf-tab]');
     if (!btn) return;
     const tKey = btn.dataset.pdfTab;
     if (state.lastPdfByTab[tKey]) abrirModalPdf(state.lastPdfByTab[tKey]);
   });
 
-  document.getElementById('pdfModalClose').addEventListener('click', cerrarModalPdf);
-  document.getElementById('pdfModal').addEventListener('click', (e) => {
+  on('pdfModalClose', 'click', cerrarModalPdf);
+  on('pdfModal', 'click', (e) => {
     if (e.target.id === 'pdfModal') cerrarModalPdf();
   });
-  document.getElementById('btnSharePdfWa').addEventListener('click', () => compartirPdfWhatsApp(state.lastPdf));
-  document.getElementById('btnDownloadPdf').addEventListener('click', () => descargarPdfObj(state.lastPdf));
-  document.getElementById('btnShareTextWa').addEventListener('click', () => abrirWhatsAppSoloTexto(state.lastPdf));
+  on('btnSharePdfWa', 'click', () => compartirPdfWhatsApp(state.lastPdf));
+  on('btnDownloadPdf', 'click', () => descargarPdfObj(state.lastPdf));
+  on('btnShareTextWa', 'click', () => abrirWhatsAppSoloTexto(state.lastPdf));
 
-  document.getElementById('installModalClose').addEventListener('click', cerrarGuiaInstalacion);
-  document.getElementById('installModal').addEventListener('click', (e) => {
+  on('installModalClose', 'click', cerrarGuiaInstalacion);
+  on('installModal', 'click', (e) => {
     if (e.target.id === 'installModal') cerrarGuiaInstalacion();
   });
 
-  document.getElementById('lightboxClose').addEventListener('click', cerrarLightbox);
-  document.getElementById('lightbox').addEventListener('click', (e) => {
+  on('lightboxClose', 'click', cerrarLightbox);
+  on('lightbox', 'click', (e) => {
     if (e.target.id === 'lightbox') cerrarLightbox();
   });
 
+  // Guardado selectivo al salir o abrir la cámara (solo módulos con cambios)
   const flushOnExit = () => {
     guardarMetaLocal();
-    Object.keys(state.borradores).forEach((moduloId) => {
-      if (tieneContenido(state.borradores[moduloId])) {
-        idbPut('borradores', state.borradores[moduloId]).catch(() => {});
+    if (!db || dirtyModules.size === 0) return;
+    dirtyModules.forEach((moduloId) => {
+      const draft = state.borradores[moduloId];
+      if (draft) {
+        idbPut('borradores', draft)
+          .then(() => dirtyModules.delete(moduloId))
+          .catch(() => {});
       }
     });
   };
@@ -1404,64 +1504,57 @@ function enlazarEventosGlobales() {
   window.addEventListener('offline', actualizarEstadoRed);
 }
 
-function buscarFileInput(container, kind, moduloId, slotId) {
-  const inputs = container.querySelectorAll('input[type="file"]');
-  for (const inp of inputs) {
-    if (
-      inp.dataset.input === kind &&
-      inp.dataset.modulo === moduloId &&
-      inp.dataset.slot === slotId
-    ) {
-      return inp;
-    }
-  }
-  return null;
-}
-
 /* ================= ACCIONES SOBRE EQUIPOS Y SLOTS ================= */
 
-async function toggleEquipoModulo(moduloId, valor) {
+function toggleEquipoModulo(moduloId, valor) {
   const info = MODULO_MAP.get(moduloId);
+  const val = String(valor || '').trim();
+  if (!info || !val || !info.validatorOptions.includes(val)) return;
+
+  if (!state.borradores[moduloId]) {
+    state.borradores[moduloId] = crearBorradorVacio(moduloId);
+  }
   const draft = state.borradores[moduloId];
-  if (!info || !draft || !valor || !info.validatorOptions.includes(valor)) return;
 
   if (!Array.isArray(draft.equiposSeleccionados)) {
     draft.equiposSeleccionados = [];
   }
 
-  const yaActivo = draft.equiposSeleccionados.includes(valor);
+  const yaActivo = draft.equiposSeleccionados.includes(val);
 
   if (yaActivo) {
-    const slotsEq = slotsDeEquipo(draft, valor);
+    const slotsEq = slotsDeEquipo(draft, val);
     const tieneDatos = slotsEq.some(
       (s) => Boolean(s.base64) || String(s.observacion || '').trim().length > 0
     );
 
     if (tieneDatos) {
       const ok = confirm(
-        `¿Desmarcar ${info.validatorLabel} ${valor}? Se borrarán sus fotos y observaciones guardadas.`
+        `¿Desmarcar ${info.validatorLabel} ${val}? Se borrarán sus fotos y observaciones guardadas.`
       );
       if (!ok) return;
     }
 
-    draft.equiposSeleccionados = draft.equiposSeleccionados.filter((e) => e !== valor);
-    draft.slots = draft.slots.filter((s) => String(s.equipo || '').trim() !== valor);
-    limpiarErrorEquipo(moduloId, valor);
+    draft.equiposSeleccionados = draft.equiposSeleccionados.filter((e) => e !== val);
+    draft.slots = draft.slots.filter((s) => String(s.equipo || '').trim() !== val);
+    limpiarErrorEquipo(moduloId, val);
   } else {
-    draft.equiposSeleccionados = ordenarEquipos(info, [...draft.equiposSeleccionados, valor]);
-    if (!draft.slots.some((s) => String(s.equipo || '').trim() === valor)) {
-      draft.slots.push(crearSlotVacio(valor));
+    draft.equiposSeleccionados = ordenarEquipos(info, [...draft.equiposSeleccionados, val]);
+    if (!draft.slots.some((s) => String(s.equipo || '').trim() === val)) {
+      draft.slots.push(crearSlotVacio(val));
     }
-    limpiarErrorEquipo(moduloId, valor);
+    limpiarErrorEquipo(moduloId, val);
   }
 
   draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
-  await guardarBorrador(moduloId);
+
+  // Actualizar pantalla DE INMEDIATO sin esperar a IndexedDB
   reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
+  guardarBorradorEnFondo(moduloId);
 }
 
-async function asignarEquipoASlotHuerfano(moduloId, slotId, equipo) {
+function asignarEquipoASlotHuerfano(moduloId, slotId, equipo) {
   const info = MODULO_MAP.get(moduloId);
   const draft = state.borradores[moduloId];
   if (!info || !draft || !info.validatorOptions.includes(equipo)) return;
@@ -1476,9 +1569,9 @@ async function asignarEquipoASlotHuerfano(moduloId, slotId, equipo) {
     limpiarErrorEquipo(moduloId, '__LEGACY__');
   }
 
-  await guardarBorrador(moduloId);
   reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
+  guardarBorradorEnFondo(moduloId);
   mostrarToast(`✅ Foto asignada a ${info.validatorLabel} ${equipo}.`, 'ok');
 }
 
@@ -1488,7 +1581,7 @@ async function cargarFotoEnSlot(moduloId, slotId, file) {
   const slot = draft.slots.find((s) => s.id === slotId);
   if (!slot) return;
 
-  mostrarToast('Optimizando imagen...', 'info', 1600);
+  mostrarToast('Procesando foto...', 'info', 1800);
   try {
     const imgData = await comprimirImagen(file);
     slot.base64 = imgData.base64;
@@ -1502,18 +1595,19 @@ async function cargarFotoEnSlot(moduloId, slotId, file) {
       limpiarErrorEquipo(moduloId, slot.equipo);
     }
 
-    await guardarBorrador(moduloId);
+    // Mostrar la foto DE INMEDIATO y guardar en segundo plano
     reemplazarTarjetaModulo(moduloId);
     actualizarContadoresYResumen();
+    guardarBorradorEnFondo(moduloId);
 
     const etiqueta = slot.equipo ? ` de ${slot.equipo}` : '';
-    mostrarToast(`✅ Foto${etiqueta} guardada (${imgData.width}×${imgData.height} · ~${imgData.pesoKB} KB)`, 'ok');
+    mostrarToast(`✅ Foto${etiqueta} cargada (~${imgData.pesoKB} KB)`, 'ok', 2800);
   } catch (err) {
-    mostrarToast(`❌ ${err.message || 'Error al cargar la imagen.'}`, 'err', 4000);
+    mostrarToast(`❌ ${err && err.message ? err.message : 'Error al cargar la imagen.'}`, 'err', 4500);
   }
 }
 
-async function quitarFotoSlot(moduloId, slotId) {
+function quitarFotoSlot(moduloId, slotId) {
   const draft = state.borradores[moduloId];
   if (!draft) return;
   const slot = draft.slots.find((s) => s.id === slotId);
@@ -1525,20 +1619,20 @@ async function quitarFotoSlot(moduloId, slotId) {
   slot.height = 0;
   draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
 
-  await guardarBorrador(moduloId);
   reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
+  guardarBorradorEnFondo(moduloId);
 }
 
-async function agregarSlot(moduloId, equipo = '') {
+function agregarSlot(moduloId, equipo = '') {
   const draft = state.borradores[moduloId];
   if (!draft) return;
   draft.slots.push(crearSlotVacio(equipo));
-  await guardarBorrador(moduloId);
   reemplazarTarjetaModulo(moduloId);
+  guardarBorradorEnFondo(moduloId);
 }
 
-async function eliminarSlot(moduloId, slotId) {
+function eliminarSlot(moduloId, slotId) {
   const draft = state.borradores[moduloId];
   if (!draft) return;
   const slot = draft.slots.find((s) => s.id === slotId);
@@ -1556,12 +1650,12 @@ async function eliminarSlot(moduloId, slotId) {
     limpiarErrorEquipo(moduloId, '__LEGACY__');
   }
   draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
-  await guardarBorrador(moduloId);
   reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
+  guardarBorradorEnFondo(moduloId);
 }
 
-async function limpiarBorradorModulo(moduloId) {
+function limpiarBorradorModulo(moduloId) {
   const draft = state.borradores[moduloId];
   if (!draft) return;
   if (!confirm(`¿Seguro que quieres borrar la selección, fotos y observaciones guardadas de "${draft.modulo}"?`)) {
@@ -1571,9 +1665,9 @@ async function limpiarBorradorModulo(moduloId) {
   draft.slots = moduloUsaValidador(moduloId) ? [] : [crearSlotVacio('')];
   delete state.invalidEquipos[moduloId];
   draft.estado = draft.ultimoEnvio ? 'enviado' : 'vacio';
-  await guardarBorrador(moduloId);
   reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
+  guardarBorradorEnFondo(moduloId);
   mostrarToast('Borrador limpiado.', 'info');
 }
 
@@ -1631,64 +1725,6 @@ function validarPestanaParaEnvio(tabKey) {
   return true;
 }
 
-function recolectarItemsDePestana(tabKey) {
-  const tab = TAB_MAP.get(tabKey);
-  if (!tab) return [];
-  const items = [];
-
-  tab.modulos.forEach((m) => {
-    const draft = state.borradores[m.id];
-    const fotos = fotosListas(draft);
-    if (fotos.length === 0) return;
-
-    const ordenadas = moduloUsaValidador(m.id)
-      ? [...fotos].sort(
-          (a, b) => m.validatorOptions.indexOf(a.equipo) - m.validatorOptions.indexOf(b.equipo)
-        )
-      : fotos;
-
-    ordenadas.forEach((f) => {
-      items.push({
-        area: tab.area,
-        modulo: m.nombre,
-        equipo: moduloUsaValidador(m.id) ? String(f.equipo || '').trim() : '',
-        observacion: String(f.observacion || '').trim(),
-        base64: f.base64,
-        width: f.width,
-        height: f.height
-      });
-    });
-  });
-
-  return items;
-}
-
-function generarPdfBorradorPestana(tabKey) {
-  const tab = TAB_MAP.get(tabKey);
-  if (!tab) return;
-
-  const items = recolectarItemsDePestana(tabKey);
-  if (items.length === 0) {
-    mostrarToast(`⚠️ Agrega al menos 1 foto en ${tab.area} para generar el PDF.`, 'warn');
-    return;
-  }
-  if (!validarPestanaParaEnvio(tabKey)) return;
-
-  const fecha = String(state.meta.fecha || fechaLocalHoy()).trim();
-  const turno = String(state.meta.turno || 'Sin turno').trim();
-  const supervisor = String(state.meta.supervisor || 'Sin especificar').trim();
-
-  prepararYMostrarPdfPestana(tabKey, {
-    nombreBase: `AUTOCONTROL_${tab.area}_${fecha}_${turno}`,
-    idEnvio: 'BORRADOR',
-    estadoTexto: `📝 Borrador local de ${tab.area} (aún sin enviar a Sheets)`,
-    fecha,
-    turno,
-    supervisor,
-    items
-  });
-}
-
 /* ================= ENVÍO POR PESTAÑA A GOOGLE SHEETS / COLA OFFLINE ================= */
 
 function validarDatosCabecera() {
@@ -1698,17 +1734,17 @@ function validarDatosCabecera() {
 
   if (!fecha) {
     mostrarToast('⚠️ Selecciona la fecha.', 'warn');
-    document.getElementById('inputFecha').focus();
+    if ($('inputFecha')) $('inputFecha').focus();
     return false;
   }
   if (!turno) {
     mostrarToast('⚠️ Selecciona el turno (6-18 o 18-6).', 'warn');
-    document.getElementById('inputTurno').focus();
+    if ($('inputTurno')) $('inputTurno').focus();
     return false;
   }
   if (!supervisor) {
     mostrarToast('⚠️ Ingresa el nombre del supervisor.', 'warn');
-    document.getElementById('inputSupervisor').focus();
+    if ($('inputSupervisor')) $('inputSupervisor').focus();
     return false;
   }
   return true;
@@ -1716,11 +1752,7 @@ function validarDatosCabecera() {
 
 function verificarConfiguracionServidor() {
   if (!scriptUrlConfigurada()) {
-    mostrarToast(
-      '❌ Falta pegar la URL /exec en SCRIPT_URL dentro de app.js.',
-      'err',
-      5000
-    );
+    mostrarToast('❌ Falta pegar la URL /exec en SCRIPT_URL dentro de app.js.', 'err', 5000);
     return false;
   }
   return true;
@@ -1811,8 +1843,8 @@ async function encolarGrupo(payload, moduloId) {
     creadoEn: Date.now(),
     intentos: 1
   };
-  await idbPut('cola', item);
   state.cola.push(item);
+  await idbPut('cola', item).catch(() => {});
 }
 
 async function procesarEnvioDeModulo(moduloId) {
@@ -1907,7 +1939,7 @@ async function procesarEnvioDeModulo(moduloId) {
     draft.estado = 'borrador';
   }
 
-  await guardarBorrador(moduloId);
+  await guardarBorradorEnFondo(moduloId);
 
   return { guardadasDirecto, encoladas, fallidas, itemsPdf, ids };
 }
@@ -2007,7 +2039,7 @@ async function procesarColaPendiente() {
       };
       const resp = await enviarPayloadAlServidor(payload);
       if (resp && resp.ok === true) {
-        await idbDelete('cola', item.idEnvio);
+        await idbDelete('cola', item.idEnvio).catch(() => {});
         const draft = state.borradores[item.moduloId];
         if (draft) {
           draft.ultimoEnvio = {
@@ -2018,17 +2050,17 @@ async function procesarColaPendiente() {
           if (!tieneContenido(draft)) {
             draft.estado = 'enviado';
           }
-          await guardarBorrador(item.moduloId);
+          guardarBorradorEnFondo(item.moduloId);
         }
         enviados++;
       } else {
         item.intentos = (item.intentos || 0) + 1;
-        await idbPut('cola', item);
+        await idbPut('cola', item).catch(() => {});
         restantes.push(item);
       }
     } catch (err) {
       item.intentos = (item.intentos || 0) + 1;
-      await idbPut('cola', item);
+      await idbPut('cola', item).catch(() => {});
       restantes.push(item);
     }
   }
@@ -2062,18 +2094,23 @@ function renderPestanas() {
 }
 
 function renderCola() {
-  const banner = document.getElementById('queueBanner');
+  const banner = $('queueBanner');
+  if (!banner) return;
   if (state.cola.length === 0) {
     banner.classList.add('hidden');
     return;
   }
   banner.classList.remove('hidden');
-  document.getElementById('queueTitle').textContent =
-    `⚠️ ${state.cola.length} envío(s) pendiente(s) en cola`;
+  const qTitle = $('queueTitle');
+  if (qTitle) qTitle.textContent = `⚠️ ${state.cola.length} envío(s) pendiente(s) en cola`;
 }
 
 function renderSlotBoxHtml(m, slot, tituloSlot, canRemove) {
   const filled = Boolean(slot.base64);
+  const wTxt = slot.width || '?';
+  const hTxt = slot.height || '?';
+  const kbTxt = slot.pesoKB || '?';
+
   const previewHtml = filled
     ? `
       <div class="preview-wrap">
@@ -2086,7 +2123,7 @@ function renderSlotBoxHtml(m, slot, tituloSlot, canRemove) {
           data-slot="${slot.id}"
         />
         <div class="preview-info">
-          <span>${slot.width}×${slot.height} · ~${slot.pesoKB} KB</span>
+          <span>${wTxt}×${hTxt} · ~${kbTxt} KB</span>
           <span>Toca para ampliar</span>
         </div>
       </div>
@@ -2112,29 +2149,29 @@ function renderSlotBoxHtml(m, slot, tituloSlot, canRemove) {
       ${previewHtml}
 
       <div class="slot-actions">
-        <button type="button" class="btn btn-cam" data-action="take-photo" data-modulo="${m.id}" data-slot="${slot.id}">
+        <label class="btn btn-cam">
           📷 Tomar foto
-        </button>
-        <button type="button" class="btn btn-attach" data-action="attach-photo" data-modulo="${m.id}" data-slot="${slot.id}">
+          <input
+            type="file"
+            accept="image/*"
+            capture="environment"
+            class="file-input-hidden"
+            data-input="cam"
+            data-modulo="${m.id}"
+            data-slot="${slot.id}"
+          />
+        </label>
+        <label class="btn btn-attach">
           📎 Adjuntar
-        </button>
-        <input
-          type="file"
-          accept="image/*"
-          capture="environment"
-          class="file-input-hidden"
-          data-input="cam"
-          data-modulo="${m.id}"
-          data-slot="${slot.id}"
-        />
-        <input
-          type="file"
-          accept="image/*"
-          class="file-input-hidden"
-          data-input="file"
-          data-modulo="${m.id}"
-          data-slot="${slot.id}"
-        />
+          <input
+            type="file"
+            accept="image/*"
+            class="file-input-hidden"
+            data-input="file"
+            data-modulo="${m.id}"
+            data-slot="${slot.id}"
+          />
+        </label>
       </div>
 
       <label class="obs-label">
@@ -2217,7 +2254,7 @@ function renderPanelEmpaqueHtml(m, draft) {
         <div class="equipo-group-head">
           <div class="equipo-group-title">
             <span class="equipo-pill">Sin asignar</span>
-            <span class="equipo-state-text">Foto guardada antes de v1.3</span>
+            <span class="equipo-state-text">Asigna un equipo a esta foto</span>
           </div>
           <select class="legacy-assign-select" data-action="assign-legacy-equipo" data-modulo="${m.id}" data-slot="${slot.id}">
             <option value="">Elegir ${escapeHtml(m.validatorLabel.toLowerCase())}...</option>
@@ -2296,7 +2333,6 @@ function construirTarjetaModuloHtml(tab, m) {
   const usaVal = moduloUsaValidador(m.id);
   const fotosCount = fotosListas(draft).length;
   const enColaCount = state.cola.filter((c) => c.moduloId === m.id).length;
-  const hasTabPdf = Boolean(state.lastPdfByTab[tab.key]);
   const hasErrorSet = Boolean(state.invalidEquipos[m.id] && state.invalidEquipos[m.id].size > 0);
 
   let cardClass = 'module-card';
@@ -2348,10 +2384,6 @@ function construirTarjetaModuloHtml(tab, m) {
     ? `
       <div class="last-sent-row">
         <div class="last-sent">Último envío: ${escapeHtml(draft.ultimoEnvio.hora)} · ${draft.ultimoEnvio.cantidadFotos} foto(s) · ${escapeHtml(draft.ultimoEnvio.idEnvio)}</div>
-        ${hasTabPdf
-          ? `<button type="button" class="btn btn-secondary btn-sm" data-action="open-tab-pdf" data-tab="${tab.key}">📄 PDF ${escapeHtml(tab.area)}</button>`
-          : ''
-        }
       </div>
     `
     : '';
@@ -2370,8 +2402,7 @@ function construirTarjetaModuloHtml(tab, m) {
       </button>
     `;
 
-  const showClearBtn = tieneContenido(draft);
-  const clearHtml = showClearBtn
+  const clearHtml = tieneContenido(draft)
     ? `
       <div class="module-clean-row">
         <button type="button" class="btn btn-ghost btn-sm" data-action="clear-module" data-modulo="${m.id}">
@@ -2412,7 +2443,8 @@ function construirTarjetaModuloHtml(tab, m) {
 
 function renderModulos() {
   const tab = TAB_MAP.get(state.meta.activeTab) || TABS[0];
-  const container = document.getElementById('modulesContainer');
+  const container = $('modulesContainer');
+  if (!container) return;
   container.innerHTML = tab.modulos.map((m) => construirTarjetaModuloHtml(tab, m)).join('');
 }
 
@@ -2420,7 +2452,7 @@ function reemplazarTarjetaModulo(moduloId) {
   const info = MODULO_MAP.get(moduloId);
   if (!info || info.tabKey !== state.meta.activeTab) return;
   const tab = TAB_MAP.get(info.tabKey);
-  const existing = document.getElementById(`card-${moduloId}`);
+  const existing = $(`card-${moduloId}`);
   if (!tab || !existing) {
     renderModulos();
     return;
@@ -2445,7 +2477,7 @@ function actualizarContadoresYResumen() {
         tabFotos += n;
       }
     });
-    const badge = document.getElementById(`count-${tab.key}`);
+    const badge = $(`count-${tab.key}`);
     if (badge) badge.textContent = String(tabFotos);
 
     if (tab.key === state.meta.activeTab) {
@@ -2461,39 +2493,47 @@ function actualizarContadoresYResumen() {
     ? Math.ceil(activeTabFotos / CONFIG.PDF_ITEMS_PER_PAGE)
     : 0;
 
-  document.getElementById('readySummary').textContent =
-    `${activeTab.icon} ${activeTab.area}: ${activeTabFotos} foto(s)`;
+  const readyEl = $('readySummary');
+  const photoEl = $('photoSummary');
+  const btnSend = $('btnSendTab');
 
-  let subText = '';
-  if (activeTabFotos === 0) {
-    subText = otrasPestanasFotos > 0
-      ? `Sin fotos aquí · ${otrasPestanasFotos} en otras pestañas`
-      : 'Agrega al menos 1 foto en esta pestaña';
-  } else {
-    subText = `${activeTabModulos} módulo(s) · PDF de ${pagsEstimadas} pág.`;
-    if (otrasPestanasFotos > 0) {
-      subText += ` (+${otrasPestanasFotos} en otras)`;
-    }
+  if (readyEl) {
+    readyEl.textContent = `${activeTab.icon} ${activeTab.area}: ${activeTabFotos} foto(s)`;
   }
-  document.getElementById('photoSummary').textContent = subText;
 
-  const btnPdf = document.getElementById('btnTabPdf');
-  const btnSend = document.getElementById('btnSendTab');
-  btnPdf.disabled = activeTabFotos === 0 || state.isSending;
-  btnSend.disabled = activeTabFotos === 0 || state.isSending;
-  btnSend.textContent = state.isSending
-    ? 'Enviando...'
-    : `📤 Enviar ${activeTab.area}`;
+  if (photoEl) {
+    let subText = '';
+    if (activeTabFotos === 0) {
+      subText = otrasPestanasFotos > 0
+        ? `Sin fotos aquí · ${otrasPestanasFotos} en otras pestañas`
+        : 'Agrega al menos 1 foto en esta pestaña';
+    } else {
+      subText = `${activeTabModulos} módulo(s) · PDF de ${pagsEstimadas} pág.`;
+      if (otrasPestanasFotos > 0) {
+        subText += ` (+${otrasPestanasFotos} en otras)`;
+      }
+    }
+    photoEl.textContent = subText;
+  }
+
+  if (btnSend) {
+    btnSend.disabled = activeTabFotos === 0 || state.isSending;
+    btnSend.textContent = state.isSending
+      ? 'Enviando...'
+      : `📤 Enviar ${activeTab.area}`;
+  }
 }
 
 function actualizarEstadoEnvioUI() {
-  document.getElementById('btnRetryQueue').disabled = state.isSending;
-  document.getElementById('btnTabPdf').disabled = state.isSending;
-  document.getElementById('btnSendTab').disabled = state.isSending;
+  const retry = $('btnRetryQueue');
+  const send = $('btnSendTab');
+  if (retry) retry.disabled = state.isSending;
+  if (send) send.disabled = state.isSending;
 }
 
 function actualizarEstadoRed() {
-  const el = document.getElementById('netStatus');
+  const el = $('netStatus');
+  if (!el) return;
   if (navigator.onLine) {
     el.textContent = '🟢 En línea';
     el.classList.remove('offline');
@@ -2504,7 +2544,7 @@ function actualizarEstadoRed() {
 }
 
 function indicadorGuardado(texto, activo) {
-  const el = document.getElementById('saveStatus');
+  const el = $('saveStatus');
   if (!el) return;
   el.textContent = texto;
   el.classList.toggle('saving', Boolean(activo));
@@ -2518,21 +2558,31 @@ function abrirLightbox(moduloId, slotId) {
   const slot = draft.slots.find((s) => s.id === slotId);
   if (!slot || !slot.base64) return;
 
+  const img = $('lightboxImg');
+  const cap = $('lightboxCaption');
+  const lb = $('lightbox');
+  if (!img || !lb) return;
+
   const eq = slot.equipo ? ` (${slot.equipo})` : '';
-  document.getElementById('lightboxImg').src = slot.base64;
-  document.getElementById('lightboxCaption').textContent =
-    `${draft.modulo}${eq} · ${slot.width}×${slot.height} px · ~${slot.pesoKB} KB` +
-    (slot.observacion ? ` — ${slot.observacion}` : '');
-  document.getElementById('lightbox').classList.remove('hidden');
+  img.src = slot.base64;
+  if (cap) {
+    cap.textContent =
+      `${draft.modulo}${eq} · ${slot.width}×${slot.height} px · ~${slot.pesoKB} KB` +
+      (slot.observacion ? ` — ${slot.observacion}` : '');
+  }
+  lb.classList.remove('hidden');
 }
 
 function cerrarLightbox() {
-  document.getElementById('lightbox').classList.add('hidden');
-  document.getElementById('lightboxImg').src = '';
+  const lb = $('lightbox');
+  const img = $('lightboxImg');
+  if (lb) lb.classList.add('hidden');
+  if (img) img.src = '';
 }
 
 function mostrarToast(mensaje, tipo = 'info', duracion = 3000) {
-  const box = document.getElementById('toastContainer');
+  const box = $('toastContainer');
+  if (!box) return;
   const el = document.createElement('div');
   el.className = `toast ${tipo}`;
   el.textContent = mensaje;
