@@ -3,16 +3,17 @@
  *  FRONTEND PWA: AUTOCONTROL (Empresas Polar)
  *  Créditos: Christian Silva, Rober Aparicio,
  *            Evelia Colmenarez, Rafael Torres y Carlos Betancourd
- *  Versión: 1.3 (Diciembre 2026) — Selección múltiple dinámica en Empaque
+ *  Versión: 1.4 (Diciembre 2026) — PDF consolidado por pestaña (cuadrícula 2×2)
  * ============================================================
  */
 
 const CONFIG = {
-  APP_VERSION: 'v1.3',
+  APP_VERSION: 'v1.4',
   SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbw6AuJCfQLZJ85Sl88c1AbTPTbELa1zxfXcqXRBXmIkW5gq5-2oTK6FZXabTwFVzV0/exec',
   MAX_IMAGE_SIDE: 1280,   // Resolución óptima para leer formatos y pesar poco
   JPEG_QUALITY: 0.72,     // Peso típico resultante: ~100–220 KB por foto
   SEND_TIMEOUT_MS: 45000,
+  PDF_ITEMS_PER_PAGE: 4,  // Cuadrícula compacta 2×2 (1 foto grande, 2 apiladas, 3–4 en cuadrícula)
   META_KEY: 'autocontrol_polar_meta_v1',
   DB_NAME: 'autocontrol_polar_db',
   DB_VERSION: 1
@@ -70,8 +71,10 @@ const TABS = [
   }
 ];
 
+const TAB_MAP = new Map();
 const MODULO_MAP = new Map();
 TABS.forEach((tab) => {
+  TAB_MAP.set(tab.key, tab);
   tab.modulos.forEach((m) => {
     MODULO_MAP.set(m.id, {
       ...m,
@@ -97,8 +100,8 @@ const state = {
   cola: [],
   invalidEquipos: {},     // moduloId -> Set(equipo | '__LEGACY__')
   isSending: false,
-  lastPdf: null,          // { blob, fileName, whatsappText, statusText, pages, sizeKB }
-  lastPdfByModule: {}     // moduloId -> mismo objeto (sesión actual)
+  lastPdf: null,          // PDF actualmente abierto en el modal
+  lastPdfByTab: {}        // tabKey -> { tabKey, area, blob, fileName, whatsappText, statusText, photoCount, pages, sizeKB }
 };
 
 /* ================= INICIALIZACIÓN ================= */
@@ -476,7 +479,6 @@ async function cargarBorradoresYCola() {
       });
 
       const seleccionados = ordenarEquipos(info, candidatos);
-      // Conservar slots de equipos elegidos y cualquier slot previo con foto/observación sin equipo
       const slotsFinal = slotsNorm.filter((s) => {
         if (s.equipo && seleccionados.includes(s.equipo)) return true;
         if (!s.equipo && (Boolean(s.base64) || String(s.observacion || '').trim().length > 0)) {
@@ -485,7 +487,6 @@ async function cargarBorradoresYCola() {
         return false;
       });
 
-      // Garantizar al menos 1 espacio por cada equipo seleccionado
       seleccionados.forEach((eq) => {
         if (!slotsFinal.some((s) => s.equipo === eq)) {
           slotsFinal.push(crearSlotVacio(eq));
@@ -589,7 +590,7 @@ function comprimirImagen(file) {
   });
 }
 
-/* ================= GENERADOR PDF 1.4 PURO (OFFLINE, SIN DEPENDENCIAS) ================= */
+/* ================= GENERADOR PDF 1.4 COMPACTO POR PESTAÑA ================= */
 
 function dataUrlToBytes(dataUrl) {
   const parts = String(dataUrl || '').split(',');
@@ -723,158 +724,283 @@ function pdfCirclePath(cx, cy, r) {
   ].join('\n');
 }
 
+function dividirEnPaginas(items, perPage) {
+  const paginas = [];
+  for (let i = 0; i < items.length; i += perPage) {
+    paginas.push(items.slice(i, i + perPage));
+  }
+  return paginas;
+}
+
+/**
+ * Genera 1 PDF consolidado por pestaña (tamaño Carta 612 × 792 pt):
+ * - Si una página tiene 1 foto: vista grande completa
+ * - Si una página tiene 2 fotos: 2 bloques apilados (foto izquierda + observación derecha)
+ * - Si una página tiene 3 o 4 fotos: cuadrícula compacta 2×2
+ */
 function generarPdfBlob(report) {
   const items = report.items || [];
   if (items.length === 0) {
     throw new Error('No hay fotos para generar el PDF.');
   }
 
-  const totalPages = items.length;
+  const paginasItems = dividirEnPaginas(items, CONFIG.PDF_ITEMS_PER_PAGE);
+  const totalPages = paginasItems.length;
   const pageIds = [];
   const objDefs = [];
 
   objDefs.push(null, null, null, null);
   let nextId = 5;
+  let globalIdx = 0;
 
   const pdfText = (fontKey, size, x, y, text) =>
     `BT /${fontKey} ${size} Tf ${x.toFixed(2)} ${y.toFixed(2)} Td (${toWinAnsiEscaped(text)}) Tj ET\n`;
 
-  items.forEach((item, idx) => {
-    const jpegBytes = dataUrlToBytes(item.base64);
-    const dims = readJpegSize(jpegBytes) || {
-      width: Number(item.width) || 1280,
-      height: Number(item.height) || 960
-    };
+  const dibujarImagenAjustada = (imgName, dims, bx, by, bw, bh) => {
+    const pad = 4;
+    const maxW = Math.max(10, bw - pad * 2);
+    const maxH = Math.max(10, bh - pad * 2);
+    const scale = Math.min(maxW / dims.width, maxH / dims.height);
+    const drawW = dims.width * scale;
+    const drawH = dims.height * scale;
+    const drawX = bx + (bw - drawW) / 2;
+    const drawY = by + (bh - drawH) / 2;
+    return `q ${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${drawX.toFixed(2)} ${drawY.toFixed(2)} cm /${imgName} Do Q\n`;
+  };
 
-    const imgId = nextId++;
+  paginasItems.forEach((pageItems, pIdx) => {
+    const pageXObjects = [];
+    let c = '';
+
+    // 1. Cabecera corporativa Empresas Polar
+    c += '0.000 0.176 0.353 rg 0 726 612 66 re f\n';
+    c += '0.220 0.741 0.973 rg 0 722 612 4 re f\n';
+
+    // Logo vectorial AUTOCONTROL
+    c += '1 1 1 rg 30 738 40 40 re f\n';
+    c += '0.000 0.231 0.443 rg 38 750 24 15 re f\n';
+    c += '0.000 0.231 0.443 rg 44 765 12 3.5 re f\n';
+    c += '1 1 1 rg\n' + pdfCirclePath(50, 757.5, 5.0) + '\nf\n';
+    c += '0.086 0.639 0.290 RG 1.7 w 1 J 1 j 46.8 757.5 m 49.0 755.3 l 53.2 759.7 l S\n';
+
+    // Títulos
+    c += '1 1 1 rg\n';
+    c += pdfText('F2', 18, 80, 761, 'AUTOCONTROL');
+    c += '0.800 0.878 0.961 rg\n';
+    c += pdfText('F1', 9.5, 80, 744, `Empresas Polar · Pestaña: ${report.area || ''}`);
+
+    // Datos de control derecha
+    c += '1 1 1 rg\n';
+    c += pdfText('F2', 7.6, 378, 766, 'ID: ' + (wrapText(report.idEnvio || 'BORRADOR', 36, 1)[0] || ''));
+    c += '0.859 0.918 0.996 rg\n';
+    c += pdfText('F1', 7.3, 378, 752, 'Estado: ' + (wrapText(report.estadoTexto || 'Registrado', 38, 1)[0] || ''));
+    c += pdfText('F1', 7.2, 378, 739, 'Generado: ' + (report.fechaHoraGen || ''));
+
+    // 2. Barra compacta de metadatos
+    c += '0.902 0.941 0.980 rg 0.773 0.851 0.925 RG 1 w 30 674 552 40 re B\n';
+    c += '0.000 0.231 0.443 rg\n';
+    c += pdfText('F2', 6.8, 40, 701, 'FECHA');
+    c += pdfText('F2', 6.8, 122, 701, 'TURNO');
+    c += pdfText('F2', 6.8, 180, 701, 'SUPERVISOR');
+    c += pdfText('F2', 6.8, 392, 701, 'ÁREA / PESTAÑA');
+    c += pdfText('F2', 6.8, 512, 701, 'TOTAL');
+
+    c += '0.106 0.165 0.231 rg\n';
+    c += pdfText('F1', 9.5, 40, 684, report.fecha || 'Sin fecha');
+    c += pdfText('F1', 9.5, 122, 684, report.turno || 'Sin turno');
+    c += pdfText('F1', 9.5, 180, 684, wrapText(report.supervisor || 'Sin especificar', 36, 1)[0] || '');
+    c += '0.000 0.231 0.443 rg\n';
+    c += pdfText('F2', 9.5, 392, 684, report.area || '');
+    c += pdfText('F2', 9.5, 512, 684, `${items.length} foto(s)`);
+
+    // 3. Dibujar tarjetas según cantidad de items en esta página
+    const count = pageItems.length;
+
+    pageItems.forEach((item, localIdx) => {
+      globalIdx++;
+      const jpegBytes = dataUrlToBytes(item.base64);
+      const dims = readJpegSize(jpegBytes) || {
+        width: Number(item.width) || 1280,
+        height: Number(item.height) || 960
+      };
+
+      const imgId = nextId++;
+      const imgName = `Im${globalIdx}`;
+      pageXObjects.push({ imgName, imgId });
+
+      objDefs[imgId - 1] = {
+        parts: [
+          asciiBytes(
+            `<< /Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} ` +
+            `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`
+          ),
+          jpegBytes,
+          asciiBytes('\nendstream\n')
+        ]
+      };
+
+      const equipoTxt = String(item.equipo || '').trim();
+      const obsTxt = String(item.observacion || '').trim();
+
+      if (count === 1) {
+        // ===== VISTA GRANDE (1 foto en la página) =====
+        const cx = 30, cy = 48, cw = 552, ch = 616;
+        c += `1 1 1 rg 0.720 0.810 0.900 RG 1 w ${cx} ${cy} ${cw} ${ch} re B\n`;
+
+        // Encabezado de tarjeta
+        c += `0.000 0.176 0.353 rg ${cx} ${cy + ch - 44} ${cw} 44 re f\n`;
+        c += '0.729 0.902 0.992 rg\n';
+        c += pdfText('F2', 7.2, cx + 12, cy + ch - 14, `FOTO ${globalIdx} DE ${items.length}`);
+
+        if (equipoTxt) {
+          c += `1 1 1 rg ${cx + cw - 86} ${cy + ch - 30} 74 18 re f\n`;
+          c += '0.000 0.231 0.443 rg\n';
+          c += pdfText('F2', 9.0, cx + cw - 78, cy + ch - 24, wrapText(equipoTxt, 12, 1)[0] || equipoTxt);
+        }
+
+        c += '1 1 1 rg\n';
+        const mLines = wrapText(item.modulo || '', equipoTxt ? 64 : 78, 2);
+        if (mLines.length === 1) {
+          c += pdfText('F2', 11, cx + 12, cy + ch - 33, mLines[0]);
+        } else {
+          c += pdfText('F2', 9.5, cx + 12, cy + ch - 26, mLines[0]);
+          c += pdfText('F2', 9.5, cx + 12, cy + ch - 38, mLines[1]);
+        }
+
+        // Imagen grande
+        c += `1 1 1 rg 0.820 0.875 0.930 RG 0.8 w ${cx + 10} ${cy + 96} ${cw - 20} ${ch - 150} re B\n`;
+        c += dibujarImagenAjustada(imgName, dims, cx + 10, cy + 96, cw - 20, ch - 150);
+
+        // Observación
+        c += `0.972 0.984 0.996 rg 0.773 0.851 0.925 RG 0.8 w ${cx + 10} ${cy + 10} ${cw - 20} 76 re B\n`;
+        c += '0.000 0.231 0.443 rg\n';
+        c += pdfText('F2', 8.0, cx + 18, cy + 72, 'OBSERVACIÓN:');
+        if (obsTxt) {
+          c += '0.106 0.165 0.231 rg\n';
+          wrapText(obsTxt, 94, 4).forEach((ln, li) => {
+            c += pdfText('F1', 9.2, cx + 18, cy + 56 - li * 12, ln);
+          });
+        } else {
+          c += '0.353 0.420 0.490 rg\n';
+          c += pdfText('F1', 9.2, cx + 18, cy + 55, 'Sin observaciones registradas.');
+        }
+
+      } else if (count === 2) {
+        // ===== 2 FOTOS APILADAS (foto izquierda + observación derecha) =====
+        const cx = 30;
+        const cw = 552;
+        const ch = 302;
+        const cy = localIdx === 0 ? 362 : 48;
+
+        c += `1 1 1 rg 0.720 0.810 0.900 RG 1 w ${cx} ${cy} ${cw} ${ch} re B\n`;
+        c += `0.000 0.176 0.353 rg ${cx} ${cy + ch - 32} ${cw} 32 re f\n`;
+
+        if (equipoTxt) {
+          c += `1 1 1 rg ${cx + cw - 122} ${cy + ch - 24} 66 16 re f\n`;
+          c += '0.000 0.231 0.443 rg\n';
+          c += pdfText('F2', 8.2, cx + cw - 115, cy + ch - 19, wrapText(equipoTxt, 10, 1)[0] || equipoTxt);
+        }
+
+        c += '0.729 0.902 0.992 rg\n';
+        c += pdfText('F2', 7.5, cx + cw - 48, cy + ch - 19, `#${globalIdx}/${items.length}`);
+
+        c += '1 1 1 rg\n';
+        const mLines = wrapText(item.modulo || '', equipoTxt ? 62 : 76, 2);
+        if (mLines.length === 1) {
+          c += pdfText('F2', 9.6, cx + 10, cy + ch - 20, mLines[0]);
+        } else {
+          c += pdfText('F2', 8.2, cx + 10, cy + ch - 14, mLines[0]);
+          c += pdfText('F2', 8.2, cx + 10, cy + ch - 25, mLines[1]);
+        }
+
+        // Imagen izquierda
+        c += `1 1 1 rg 0.820 0.875 0.930 RG 0.8 w ${cx + 10} ${cy + 8} 328 ${ch - 48} re B\n`;
+        c += dibujarImagenAjustada(imgName, dims, cx + 10, cy + 8, 328, ch - 48);
+
+        // Observación derecha
+        c += `0.972 0.984 0.996 rg 0.773 0.851 0.925 RG 0.8 w ${cx + 348} ${cy + 8} 194 ${ch - 48} re B\n`;
+        c += '0.000 0.231 0.443 rg\n';
+        c += pdfText('F2', 7.8, cx + 356, cy + 244, 'OBSERVACIÓN:');
+        if (obsTxt) {
+          c += '0.106 0.165 0.231 rg\n';
+          wrapText(obsTxt, 33, 17).forEach((ln, li) => {
+            c += pdfText('F1', 8.2, cx + 356, cy + 229 - li * 11.8, ln);
+          });
+        } else {
+          c += '0.353 0.420 0.490 rg\n';
+          c += pdfText('F1', 8.2, cx + 356, cy + 229, 'Sin observaciones registradas.');
+        }
+
+      } else {
+        // ===== CUADRÍCULA COMPACTA 2×2 (3 o 4 fotos por página) =====
+        const col = localIdx % 2;
+        const row = Math.floor(localIdx / 2);
+        const cw = 270;
+        const ch = 302;
+        const cx = col === 0 ? 30 : 312;
+        const cy = row === 0 ? 362 : 48;
+
+        c += `1 1 1 rg 0.720 0.810 0.900 RG 1 w ${cx} ${cy} ${cw} ${ch} re B\n`;
+        c += `0.000 0.176 0.353 rg ${cx} ${cy + ch - 40} ${cw} 40 re f\n`;
+
+        // Línea superior del header de mini-tarjeta
+        c += '0.729 0.902 0.992 rg\n';
+        c += pdfText('F2', 6.8, cx + 8, cy + ch - 12, `FOTO #${globalIdx} DE ${items.length}`);
+
+        if (equipoTxt) {
+          c += `1 1 1 rg ${cx + cw - 66} ${cy + ch - 16} 58 13 re f\n`;
+          c += '0.000 0.231 0.443 rg\n';
+          c += pdfText('F2', 7.3, cx + cw - 60, cy + ch - 12, wrapText(equipoTxt, 9, 1)[0] || equipoTxt);
+        }
+
+        // Nombre del módulo (hasta 2 líneas)
+        c += '1 1 1 rg\n';
+        const mLines = wrapText(item.modulo || '', 48, 2);
+        if (mLines.length === 1) {
+          c += pdfText('F2', 7.8, cx + 8, cy + ch - 29, mLines[0]);
+        } else {
+          c += pdfText('F2', 7.1, cx + 8, cy + ch - 23, mLines[0]);
+          c += pdfText('F2', 7.1, cx + 8, cy + ch - 33, mLines[1]);
+        }
+
+        // Marco de foto
+        c += `1 1 1 rg 0.820 0.875 0.930 RG 0.7 w ${cx + 8} ${cy + 68} ${cw - 16} 186 re B\n`;
+        c += dibujarImagenAjustada(imgName, dims, cx + 8, cy + 68, cw - 16, 186);
+
+        // Cuadro compacto de observación
+        c += `0.972 0.984 0.996 rg 0.773 0.851 0.925 RG 0.7 w ${cx + 8} ${cy + 8} ${cw - 16} 54 re B\n`;
+        c += '0.000 0.231 0.443 rg\n';
+        c += pdfText('F2', 6.4, cx + 13, cy + 51, 'OBSERVACIÓN:');
+        if (obsTxt) {
+          c += '0.106 0.165 0.231 rg\n';
+          wrapText(obsTxt, 52, 4).forEach((ln, li) => {
+            c += pdfText('F1', 7.0, cx + 13, cy + 40 - li * 9.5, ln);
+          });
+        } else {
+          c += '0.353 0.420 0.490 rg\n';
+          c += pdfText('F1', 7.0, cx + 13, cy + 39, 'Sin observaciones.');
+        }
+      }
+    });
+
+    // 4. Pie de página con créditos
+    c += '0.773 0.851 0.925 RG 0.8 w 30 38 m 582 38 l S\n';
+    c += '0.353 0.420 0.490 rg\n';
+    c += pdfText(
+      'F1',
+      6.8,
+      30,
+      24,
+      'Créditos: Christian Silva, Rober Aparicio, Evelia Colmenarez, Rafael Torres y Carlos Betancourd'
+    );
+    c += '0.000 0.231 0.443 rg\n';
+    c += pdfText('F2', 7.5, 514, 24, `Página ${pIdx + 1} / ${totalPages}`);
+
     const contentId = nextId++;
     const pageId = nextId++;
     pageIds.push(pageId);
 
-    const hasEquipo = Boolean(String(item.equipo || '').trim());
-
-    let c = '';
-
-    // Cabecera corporativa Empresas Polar (#002D5A + franja cyan #38BDF8)
-    c += '0.000 0.176 0.353 rg 0 718 612 74 re f\n';
-    c += '0.220 0.741 0.973 rg 0 714 612 4 re f\n';
-
-    // Logo vectorial AUTOCONTROL
-    c += '1 1 1 rg 32 732 42 42 re f\n';
-    c += '0.000 0.231 0.443 rg 40 744 26 16 re f\n';
-    c += '0.000 0.231 0.443 rg 47 760 12 4 re f\n';
-    c += '1 1 1 rg\n' + pdfCirclePath(53, 752, 5.2) + '\nf\n';
-    c += '0.086 0.639 0.290 RG 1.8 w 1 J 1 j 49.8 752 m 52.0 749.8 l 56.2 754.2 l S\n';
-
-    // Títulos de cabecera
-    c += '1 1 1 rg\n';
-    c += pdfText('F2', 20, 86, 755, 'AUTOCONTROL');
-    c += '0.800 0.878 0.961 rg\n';
-    c += pdfText('F1', 10, 86, 738, 'Empresas Polar · Registro fotográfico');
-
-    // Datos de control derecha
-    c += '1 1 1 rg\n';
-    c += pdfText('F2', 7.8, 388, 759, 'ID: ' + (wrapText(report.idEnvio || 'BORRADOR', 34, 1)[0] || ''));
-    c += '0.859 0.918 0.996 rg\n';
-    c += pdfText('F1', 7.6, 388, 744, 'Estado: ' + (wrapText(report.estadoTexto || 'Registrado', 36, 1)[0] || ''));
-    c += pdfText('F1', 7.4, 388, 731, 'Generado: ' + (report.fechaHoraGen || ''));
-
-    // Tarjeta de metadatos
-    c += '0.902 0.941 0.980 rg 0.773 0.851 0.925 RG 1 w 32 612 548 88 re B\n';
-    c += '0.773 0.851 0.925 RG 0.8 w 44 656 m 568 656 l S\n';
-
-    c += '0.000 0.231 0.443 rg\n';
-    c += pdfText('F2', 7.5, 44, 684, 'FECHA');
-    c += pdfText('F2', 7.5, 138, 684, 'TURNO');
-    c += pdfText('F2', 7.5, 208, 684, 'SUPERVISOR');
-    c += pdfText('F2', 7.5, 456, 684, 'ÁREA');
-    c += pdfText('F2', 7.5, 44, 642, 'MÓDULO DE AUTOCONTROL');
-
-    if (hasEquipo) {
-      c += pdfText('F2', 7.5, 408, 642, 'EQUIPO / LÍNEA');
-      c += pdfText('F2', 7.5, 506, 642, 'FOTO');
-    } else {
-      c += pdfText('F2', 7.5, 488, 642, 'FOTO');
-    }
-
-    c += '0.106 0.165 0.231 rg\n';
-    c += pdfText('F1', 10.5, 44, 668, report.fecha || 'Sin fecha');
-    c += pdfText('F1', 10.5, 138, 668, report.turno || 'Sin turno');
-    const supLine = wrapText(report.supervisor || 'Sin especificar', 36, 1)[0] || '';
-    c += pdfText('F1', 10.5, 208, 668, supLine);
-    c += pdfText('F1', 10.5, 456, 668, item.area || '');
-
-    const modLines = wrapText(item.modulo || '', hasEquipo ? 54 : 68, 2);
-    if (modLines.length === 1) {
-      c += pdfText('F2', 10.5, 44, 626, modLines[0]);
-    } else {
-      c += pdfText('F2', 9.2, 44, 630, modLines[0]);
-      c += pdfText('F2', 9.2, 44, 619, modLines[1]);
-    }
-
-    if (hasEquipo) {
-      c += '0.000 0.231 0.443 rg\n';
-      c += pdfText('F2', 12, 408, 625, String(item.equipo).trim());
-      c += '0.106 0.165 0.231 rg\n';
-      c += pdfText('F2', 11, 506, 626, `${idx + 1} de ${totalPages}`);
-    } else {
-      c += pdfText('F2', 11, 488, 626, `${idx + 1} de ${totalPages}`);
-    }
-
-    // Marco y foto optimizada
-    c += '1 1 1 rg 0.773 0.851 0.925 RG 1 w 32 154 548 446 re B\n';
-    const maxW = 532;
-    const maxH = 430;
-    const scale = Math.min(maxW / dims.width, maxH / dims.height);
-    const drawW = dims.width * scale;
-    const drawH = dims.height * scale;
-    const drawX = 32 + (548 - drawW) / 2;
-    const drawY = 154 + (446 - drawH) / 2;
-    c += `q ${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${drawX.toFixed(2)} ${drawY.toFixed(2)} cm /Im${idx} Do Q\n`;
-
-    // Cuadro de observación
-    c += '0.980 0.988 1.000 rg 0.773 0.851 0.925 RG 1 w 32 52 548 90 re B\n';
-    c += '0.000 0.231 0.443 rg\n';
-    c += pdfText('F2', 8.5, 44, 126, 'OBSERVACIÓN:');
-
-    const obsTexto = String(item.observacion || '').trim();
-    if (obsTexto) {
-      c += '0.106 0.165 0.231 rg\n';
-      const obsLines = wrapText(obsTexto, 92, 5);
-      obsLines.forEach((line, li) => {
-        c += pdfText('F1', 9.5, 44, 110 - li * 12.5, line);
-      });
-    } else {
-      c += '0.353 0.420 0.490 rg\n';
-      c += pdfText('F1', 9.5, 44, 109, 'Sin observaciones registradas.');
-    }
-
-    // Pie de página con créditos
-    c += '0.773 0.851 0.925 RG 0.8 w 32 42 m 580 42 l S\n';
-    c += '0.353 0.420 0.490 rg\n';
-    c += pdfText(
-      'F1',
-      6.9,
-      32,
-      28,
-      'Créditos: Christian Silva, Rober Aparicio, Evelia Colmenarez, Rafael Torres y Carlos Betancourd'
-    );
-    c += '0.000 0.231 0.443 rg\n';
-    c += pdfText('F2', 7.5, 518, 28, `Página ${idx + 1} / ${totalPages}`);
-
     const contentBytes = asciiBytes(c);
-
-    objDefs[imgId - 1] = {
-      parts: [
-        asciiBytes(
-          `<< /Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} ` +
-          `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`
-        ),
-        jpegBytes,
-        asciiBytes('\nendstream\n')
-      ]
-    };
-
     objDefs[contentId - 1] = {
       parts: [
         asciiBytes(`<< /Length ${contentBytes.length} >>\nstream\n`),
@@ -883,11 +1009,12 @@ function generarPdfBlob(report) {
       ]
     };
 
+    const xobjDict = pageXObjects.map((x) => `/${x.imgName} ${x.imgId} 0 R`).join(' ');
     objDefs[pageId - 1] = {
       parts: [
         asciiBytes(
           `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ` +
-          `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Im${idx} ${imgId} 0 R >> >> ` +
+          `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << ${xobjDict} >> >> ` +
           `/Contents ${contentId} 0 R >>\n`
         )
       ]
@@ -932,12 +1059,15 @@ function generarPdfBlob(report) {
   }
   push(asciiBytes(`trailer\n<< /Size ${objDefs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`));
 
-  return new Blob(chunks, { type: 'application/pdf' });
+  return {
+    blob: new Blob(chunks, { type: 'application/pdf' }),
+    totalPages
+  };
 }
 
 function construirTextoWhatsApp(report) {
   const lineas = [
-    '*AUTOCONTROL · Empresas Polar*',
+    `*AUTOCONTROL · ${report.area} (Empresas Polar)*`,
     `📅 Fecha: ${report.fecha || 'N/A'}`,
     `🕒 Turno: ${report.turno || 'N/A'}`,
     `👤 Supervisor: ${report.supervisor || 'N/A'}`
@@ -947,18 +1077,21 @@ function construirTextoWhatsApp(report) {
     lineas.push(`🆔 Registro: ${report.idEnvio}`);
   }
   lineas.push(`📌 Estado: ${report.estadoTexto}`);
-  lineas.push(`📸 Fotos incluidas: ${report.items.length}`);
+  lineas.push(`📸 Fotos: ${report.items.length} (${report.totalPages} pág. en PDF)`);
 
-  const modulosUnicos = [
-    ...new Set(
-      report.items.map((x) =>
-        x.equipo ? `${x.area} — ${x.modulo} (${x.equipo})` : `${x.area} — ${x.modulo}`
-      )
-    )
-  ];
+  // Agrupar por módulo para mostrar resumen limpio
+  const porModulo = new Map();
+  report.items.forEach((x) => {
+    if (!porModulo.has(x.modulo)) porModulo.set(x.modulo, []);
+    if (x.equipo) porModulo.get(x.modulo).push(x.equipo);
+  });
+
   lineas.push('');
-  lineas.push('*Módulos incluidos:*');
-  modulosUnicos.forEach((m) => lineas.push(`• ${m}`));
+  lineas.push('*Autocontroles incluidos:*');
+  porModulo.forEach((equipos, modNombre) => {
+    const uniqEq = [...new Set(equipos)];
+    lineas.push(uniqEq.length > 0 ? `• ${modNombre} (${uniqEq.join(', ')})` : `• ${modNombre}`);
+  });
 
   const obsItems = report.items.filter((x) => String(x.observacion || '').trim());
   if (obsItems.length > 0) {
@@ -973,28 +1106,30 @@ function construirTextoWhatsApp(report) {
   return lineas.join('\n');
 }
 
-function prepararYMostrarPdf(report, moduloIdOpcional = null) {
+function prepararYMostrarPdfPestana(tabKey, report) {
   try {
+    const tab = TAB_MAP.get(tabKey);
     const fechaHoraGen = `${fechaLocalHoy()} ${horaActualCorta()}`;
-    const enriched = { ...report, fechaHoraGen };
-    const blob = generarPdfBlob(enriched);
+    const enriched = { ...report, area: tab ? tab.area : report.area, fechaHoraGen };
+    const { blob, totalPages } = generarPdfBlob(enriched);
     const sizeKB = Math.max(1, Math.round(blob.size / 1024));
     const fileName = `${limpiarParaArchivo(enriched.nombreBase)}.pdf`;
-    const whatsappText = construirTextoWhatsApp(enriched);
+    const whatsappText = construirTextoWhatsApp({ ...enriched, totalPages });
 
     const pdfObj = {
+      tabKey,
+      area: enriched.area,
       blob,
       fileName,
       whatsappText,
       statusText: enriched.estadoTexto,
-      pages: enriched.items.length,
+      photoCount: enriched.items.length,
+      pages: totalPages,
       sizeKB
     };
 
+    state.lastPdfByTab[tabKey] = pdfObj;
     state.lastPdf = pdfObj;
-    if (moduloIdOpcional) {
-      state.lastPdfByModule[moduloIdOpcional] = pdfObj;
-    }
 
     document.getElementById('btnLastPdf').classList.remove('hidden');
     abrirModalPdf(pdfObj);
@@ -1003,13 +1138,40 @@ function prepararYMostrarPdf(report, moduloIdOpcional = null) {
   }
 }
 
+function renderPdfTabSwitcher(activeTabKey) {
+  const box = document.getElementById('pdfTabSwitcher');
+  const disponibles = TABS.filter((t) => Boolean(state.lastPdfByTab[t.key]));
+
+  if (disponibles.length <= 1) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+
+  box.classList.remove('hidden');
+  box.innerHTML = disponibles.map((t) => {
+    const isAct = t.key === activeTabKey;
+    return `
+      <button
+        type="button"
+        class="pdf-switch-btn ${isAct ? 'active' : ''}"
+        data-pdf-tab="${t.key}"
+      >${t.icon} ${escapeHtml(t.area)}</button>
+    `;
+  }).join('');
+}
+
 function abrirModalPdf(pdfObj) {
   if (!pdfObj) return;
   state.lastPdf = pdfObj;
+
+  document.getElementById('pdfModalTitle').textContent = `📄 PDF de ${pdfObj.area} listo`;
   document.getElementById('pdfModalStatus').textContent = pdfObj.statusText;
   document.getElementById('pdfFileName').textContent = pdfObj.fileName;
   document.getElementById('pdfFileMeta').textContent =
-    `${pdfObj.pages} página(s) · ~${pdfObj.sizeKB} KB`;
+    `${pdfObj.photoCount} foto(s) en ${pdfObj.pages} página(s) · ~${pdfObj.sizeKB} KB`;
+
+  renderPdfTabSwitcher(pdfObj.tabKey);
 
   let canShareFile = false;
   try {
@@ -1100,6 +1262,7 @@ function enlazarEventosGlobales() {
       guardarMetaLocal();
       renderPestanas();
       renderModulos();
+      actualizarContadoresYResumen();
     });
   });
 
@@ -1129,12 +1292,9 @@ function enlazarEventosGlobales() {
       agregarSlot(moduloId, '');
     } else if (action === 'add-slot-equipo') {
       agregarSlot(moduloId, btn.dataset.equipo || '');
-    } else if (action === 'send-module') {
-      enviarModulo(moduloId);
-    } else if (action === 'draft-pdf') {
-      generarPdfBorradorModulo(moduloId);
-    } else if (action === 'open-last-pdf') {
-      abrirModalPdf(state.lastPdfByModule[moduloId]);
+    } else if (action === 'open-tab-pdf') {
+      const tKey = btn.dataset.tab;
+      if (state.lastPdfByTab[tKey]) abrirModalPdf(state.lastPdfByTab[tKey]);
     } else if (action === 'clear-module') {
       limpiarBorradorModulo(moduloId);
     } else if (action === 'zoom-photo') {
@@ -1145,7 +1305,6 @@ function enlazarEventosGlobales() {
   container.addEventListener('change', async (e) => {
     const target = e.target;
 
-    // Reasignación de foto heredada de versión anterior (si existía)
     if (target.matches('select[data-action="assign-legacy-equipo"]')) {
       const moduloId = target.dataset.modulo;
       const slotId = target.dataset.slot;
@@ -1187,10 +1346,21 @@ function enlazarEventosGlobales() {
     }, 180);
   });
 
-  document.getElementById('btnSendAll').addEventListener('click', enviarTodosLosListos);
+  // Botones globales de barra inferior por pestaña
+  document.getElementById('btnSendTab').addEventListener('click', () => enviarPestana(state.meta.activeTab));
+  document.getElementById('btnTabPdf').addEventListener('click', () => generarPdfBorradorPestana(state.meta.activeTab));
   document.getElementById('btnRetryQueue').addEventListener('click', procesarColaPendiente);
+
   document.getElementById('btnLastPdf').addEventListener('click', () => {
-    if (state.lastPdf) abrirModalPdf(state.lastPdf);
+    const preferido = state.lastPdfByTab[state.meta.activeTab] || state.lastPdf;
+    if (preferido) abrirModalPdf(preferido);
+  });
+
+  document.getElementById('pdfTabSwitcher').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-pdf-tab]');
+    if (!btn) return;
+    const tKey = btn.dataset.pdfTab;
+    if (state.lastPdfByTab[tKey]) abrirModalPdf(state.lastPdfByTab[tKey]);
   });
 
   document.getElementById('pdfModalClose').addEventListener('click', cerrarModalPdf);
@@ -1407,106 +1577,119 @@ async function limpiarBorradorModulo(moduloId) {
   mostrarToast('Borrador limpiado.', 'info');
 }
 
-function validarEquiposParaEnvio(moduloId, cambiarPestanaSiFalta = false) {
-  const info = MODULO_MAP.get(moduloId);
-  if (!info || !moduloUsaValidador(moduloId)) return true;
+function validarPestanaParaEnvio(tabKey) {
+  const tab = TAB_MAP.get(tabKey);
+  if (!tab) return false;
 
-  const draft = state.borradores[moduloId];
-  if (!draft) return true;
+  for (const m of tab.modulos) {
+    if (!moduloUsaValidador(m.id)) continue;
+    const draft = state.borradores[m.id];
+    if (!draft) continue;
 
-  const huerfanos = slotsHuerfanos(moduloId).filter((s) => Boolean(s.base64));
-  const sinFoto = (draft.equiposSeleccionados || []).filter(
-    (eq) => fotosDeEquipo(draft, eq).length === 0
-  );
-
-  if (huerfanos.length === 0 && sinFoto.length === 0) {
-    delete state.invalidEquipos[moduloId];
-    return true;
-  }
-
-  const errSet = new Set();
-  if (huerfanos.length > 0) errSet.add('__LEGACY__');
-  sinFoto.forEach((eq) => errSet.add(eq));
-  state.invalidEquipos[moduloId] = errSet;
-
-  if (cambiarPestanaSiFalta && state.meta.activeTab !== info.tabKey) {
-    state.meta.activeTab = info.tabKey;
-    guardarMetaLocal();
-    renderPestanas();
-    renderModulos();
-  } else {
-    reemplazarTarjetaModulo(moduloId);
-  }
-
-  if (sinFoto.length > 0) {
-    const primero = sinFoto[0];
-    mostrarToast(
-      `⚠️ Falta foto en ${info.validatorLabel} ${primero}. Tómala, adjúntala o desmárcalo.`,
-      'err',
-      4500
+    const huerfanos = slotsHuerfanos(m.id).filter((s) => Boolean(s.base64));
+    const sinFoto = (draft.equiposSeleccionados || []).filter(
+      (eq) => fotosDeEquipo(draft, eq).length === 0
     );
-    requestAnimationFrame(() => {
-      const grupos = document.querySelectorAll('.equipo-group');
-      for (const g of grupos) {
-        if (g.dataset.modulo === moduloId && g.dataset.equipo === primero) {
-          g.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          break;
+
+    if (huerfanos.length === 0 && sinFoto.length === 0) {
+      delete state.invalidEquipos[m.id];
+      continue;
+    }
+
+    const errSet = new Set();
+    if (huerfanos.length > 0) errSet.add('__LEGACY__');
+    sinFoto.forEach((eq) => errSet.add(eq));
+    state.invalidEquipos[m.id] = errSet;
+    reemplazarTarjetaModulo(m.id);
+
+    if (sinFoto.length > 0) {
+      const primero = sinFoto[0];
+      mostrarToast(
+        `⚠️ Falta foto en ${m.validatorLabel} ${primero} (${m.nombre}). Tómala o desmárcalo.`,
+        'err',
+        4500
+      );
+      requestAnimationFrame(() => {
+        const grupos = document.querySelectorAll('.equipo-group');
+        for (const g of grupos) {
+          if (g.dataset.modulo === m.id && g.dataset.equipo === primero) {
+            g.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            break;
+          }
         }
-      }
-    });
-  } else {
-    mostrarToast(
-      `⚠️ Asigna ${info.validatorLabel.toLowerCase()} a la(s) foto(s) pendiente(s) antes de enviar.`,
-      'err',
-      4500
-    );
+      });
+    } else {
+      mostrarToast(
+        `⚠️ Asigna ${m.validatorLabel.toLowerCase()} a la(s) foto(s) pendiente(s) de ${m.nombre}.`,
+        'err',
+        4500
+      );
+    }
+    return false;
   }
 
-  return false;
+  return true;
 }
 
-function generarPdfBorradorModulo(moduloId) {
-  const draft = state.borradores[moduloId];
-  const fotos = fotosListas(draft);
-  if (fotos.length === 0) {
-    mostrarToast('⚠️ Agrega al menos 1 foto para generar el PDF.', 'warn');
+function recolectarItemsDePestana(tabKey) {
+  const tab = TAB_MAP.get(tabKey);
+  if (!tab) return [];
+  const items = [];
+
+  tab.modulos.forEach((m) => {
+    const draft = state.borradores[m.id];
+    const fotos = fotosListas(draft);
+    if (fotos.length === 0) return;
+
+    const ordenadas = moduloUsaValidador(m.id)
+      ? [...fotos].sort(
+          (a, b) => m.validatorOptions.indexOf(a.equipo) - m.validatorOptions.indexOf(b.equipo)
+        )
+      : fotos;
+
+    ordenadas.forEach((f) => {
+      items.push({
+        area: tab.area,
+        modulo: m.nombre,
+        equipo: moduloUsaValidador(m.id) ? String(f.equipo || '').trim() : '',
+        observacion: String(f.observacion || '').trim(),
+        base64: f.base64,
+        width: f.width,
+        height: f.height
+      });
+    });
+  });
+
+  return items;
+}
+
+function generarPdfBorradorPestana(tabKey) {
+  const tab = TAB_MAP.get(tabKey);
+  if (!tab) return;
+
+  const items = recolectarItemsDePestana(tabKey);
+  if (items.length === 0) {
+    mostrarToast(`⚠️ Agrega al menos 1 foto en ${tab.area} para generar el PDF.`, 'warn');
     return;
   }
-  if (!validarEquiposParaEnvio(moduloId, false)) return;
-
-  const info = MODULO_MAP.get(moduloId);
-  const itemsOrdenados = moduloUsaValidador(moduloId)
-    ? [...fotos].sort(
-        (a, b) => info.validatorOptions.indexOf(a.equipo) - info.validatorOptions.indexOf(b.equipo)
-      )
-    : fotos;
+  if (!validarPestanaParaEnvio(tabKey)) return;
 
   const fecha = String(state.meta.fecha || fechaLocalHoy()).trim();
   const turno = String(state.meta.turno || 'Sin turno').trim();
   const supervisor = String(state.meta.supervisor || 'Sin especificar').trim();
-  const equiposUnicos = [...new Set(itemsOrdenados.map((f) => String(f.equipo || '').trim()).filter(Boolean))];
-  const sufijoEq = equiposUnicos.length > 0 ? `_${equiposUnicos.join('-')}` : '';
 
-  prepararYMostrarPdf({
-    nombreBase: `AUTOCONTROL_${draft.modulo}${sufijoEq}_${fecha}_${turno}`,
+  prepararYMostrarPdfPestana(tabKey, {
+    nombreBase: `AUTOCONTROL_${tab.area}_${fecha}_${turno}`,
     idEnvio: 'BORRADOR',
-    estadoTexto: '📝 Borrador local (aún sin enviar a Sheets)',
+    estadoTexto: `📝 Borrador local de ${tab.area} (aún sin enviar a Sheets)`,
     fecha,
     turno,
     supervisor,
-    items: itemsOrdenados.map((f) => ({
-      area: draft.area,
-      modulo: draft.modulo,
-      equipo: String(f.equipo || '').trim(),
-      observacion: f.observacion || '',
-      base64: f.base64,
-      width: f.width,
-      height: f.height
-    }))
-  }, moduloId);
+    items
+  });
 }
 
-/* ================= ENVÍO A GOOGLE SHEETS / COLA OFFLINE ================= */
+/* ================= ENVÍO POR PESTAÑA A GOOGLE SHEETS / COLA OFFLINE ================= */
 
 function validarDatosCabecera() {
   const fecha = String(state.meta.fecha || '').trim();
@@ -1729,129 +1912,72 @@ async function procesarEnvioDeModulo(moduloId) {
   return { guardadasDirecto, encoladas, fallidas, itemsPdf, ids };
 }
 
-async function enviarModulo(moduloId) {
+async function enviarPestana(tabKey) {
   if (state.isSending) return;
   if (!verificarConfiguracionServidor()) return;
   if (!validarDatosCabecera()) return;
 
-  const draft = state.borradores[moduloId];
-  const fotos = fotosListas(draft);
-  if (fotos.length === 0) {
-    mostrarToast('⚠️ Agrega al menos 1 foto antes de enviar.', 'warn');
+  const tab = TAB_MAP.get(tabKey);
+  if (!tab) return;
+
+  const modulosConFoto = tab.modulos
+    .filter((m) => fotosListas(state.borradores[m.id]).length > 0)
+    .map((m) => m.id);
+
+  if (modulosConFoto.length === 0) {
+    mostrarToast(`⚠️ Agrega al menos 1 foto en ${tab.area} antes de enviar.`, 'warn');
     return;
   }
-  if (!validarEquiposParaEnvio(moduloId, false)) return;
+
+  if (!validarPestanaParaEnvio(tabKey)) return;
 
   state.isSending = true;
   actualizarEstadoEnvioUI();
 
   if (navigator.onLine) {
-    mostrarToast(`Enviando ${draft.modulo} a Sheets...`, 'info', 2200);
+    mostrarToast(`Enviando ${tab.area} a Sheets...`, 'info', 2500);
   }
-
-  let res = null;
-  try {
-    res = await procesarEnvioDeModulo(moduloId);
-  } finally {
-    state.isSending = false;
-    renderTodo();
-  }
-
-  if (!res || res.itemsPdf.length === 0) return;
-
-  const partesEstado = [];
-  if (res.guardadasDirecto > 0) partesEstado.push(`✅ ${res.guardadasDirecto} foto(s) en Sheets`);
-  if (res.encoladas > 0) partesEstado.push(`🟠 ${res.encoladas} en cola offline`);
-  if (res.fallidas > 0) partesEstado.push(`❌ ${res.fallidas} con error`);
-
-  mostrarToast(partesEstado.join(' · '), res.fallidas > 0 ? 'warn' : 'ok', 3500);
-
-  const equiposUnicos = [...new Set(res.itemsPdf.map((x) => x.equipo).filter(Boolean))];
-  const sufijoEq = equiposUnicos.length > 0 ? `_${equiposUnicos.join('-')}` : '';
-  const fecha = state.meta.fecha.trim();
-  const turno = state.meta.turno.trim();
-
-  prepararYMostrarPdf({
-    nombreBase: `AUTOCONTROL_${draft.modulo}${sufijoEq}_${fecha}_${turno}`,
-    idEnvio: res.ids.length === 1
-      ? res.ids[0]
-      : `${res.ids.length} registros${equiposUnicos.length ? ` (${equiposUnicos.join(', ')})` : ''}`,
-    estadoTexto: partesEstado.join(' · '),
-    fecha,
-    turno,
-    supervisor: state.meta.supervisor.trim(),
-    items: res.itemsPdf
-  }, moduloId);
-}
-
-async function enviarTodosLosListos() {
-  if (state.isSending) return;
-  if (!verificarConfiguracionServidor()) return;
-  if (!validarDatosCabecera()) return;
-
-  const pendientes = [];
-  TABS.forEach((t) => {
-    t.modulos.forEach((m) => {
-      if (fotosListas(state.borradores[m.id]).length > 0) {
-        pendientes.push(m.id);
-      }
-    });
-  });
-
-  if (pendientes.length === 0) {
-    mostrarToast('No hay autocontroles con fotos listas.', 'info');
-    return;
-  }
-
-  for (const moduloId of pendientes) {
-    if (!validarEquiposParaEnvio(moduloId, true)) return;
-  }
-
-  if (pendientes.length === 1) {
-    await enviarModulo(pendientes[0]);
-    return;
-  }
-
-  state.isSending = true;
-  actualizarEstadoEnvioUI();
 
   let totalDirecto = 0;
   let totalEncoladas = 0;
   let totalFallidas = 0;
-  const itemsPdfConsolidado = [];
-  const idsConsolidados = [];
+  const itemsPdf = [];
+  const ids = [];
 
   try {
-    for (const moduloId of pendientes) {
+    for (const moduloId of modulosConFoto) {
       const res = await procesarEnvioDeModulo(moduloId);
       totalDirecto += res.guardadasDirecto;
       totalEncoladas += res.encoladas;
       totalFallidas += res.fallidas;
-      itemsPdfConsolidado.push(...res.itemsPdf);
-      idsConsolidados.push(...res.ids);
+      itemsPdf.push(...res.itemsPdf);
+      ids.push(...res.ids);
     }
   } finally {
     state.isSending = false;
     renderTodo();
   }
 
+  if (itemsPdf.length === 0) return;
+
   const resumen = [];
-  if (totalDirecto > 0) resumen.push(`✅ ${totalDirecto} foto(s) en Sheets`);
+  if (totalDirecto > 0) resumen.push(`✅ ${totalDirecto} en Sheets`);
   if (totalEncoladas > 0) resumen.push(`🟠 ${totalEncoladas} en cola`);
   if (totalFallidas > 0) resumen.push(`❌ ${totalFallidas} con error`);
-  mostrarToast(resumen.join(' · '), totalFallidas > 0 ? 'warn' : 'ok', 4200);
+  mostrarToast(`${tab.area}: ${resumen.join(' · ')}`, totalFallidas > 0 ? 'warn' : 'ok', 3800);
 
-  if (itemsPdfConsolidado.length > 0) {
-    prepararYMostrarPdf({
-      nombreBase: `AUTOCONTROL_Reporte_${state.meta.fecha.trim()}_${state.meta.turno.trim()}`,
-      idEnvio: idsConsolidados.length === 1 ? idsConsolidados[0] : `${idsConsolidados.length} registros`,
-      estadoTexto: resumen.join(' · '),
-      fecha: state.meta.fecha.trim(),
-      turno: state.meta.turno.trim(),
-      supervisor: state.meta.supervisor.trim(),
-      items: itemsPdfConsolidado
-    });
-  }
+  const fecha = state.meta.fecha.trim();
+  const turno = state.meta.turno.trim();
+
+  prepararYMostrarPdfPestana(tabKey, {
+    nombreBase: `AUTOCONTROL_${tab.area}_${fecha}_${turno}`,
+    idEnvio: ids.length === 1 ? ids[0] : `${ids.length} registros (${tab.area})`,
+    estadoTexto: resumen.join(' · '),
+    fecha,
+    turno,
+    supervisor: state.meta.supervisor.trim(),
+    items: itemsPdf
+  });
 }
 
 async function procesarColaPendiente() {
@@ -2050,10 +2176,10 @@ function renderPanelEmpaqueHtml(m, draft) {
       stateSpan = '<span class="chip-state">!</span>';
     } else if (activo && fotosEq > 0) {
       cls += ' ready';
-      stateSpan = `<span class="chip-state">✓</span>`;
+      stateSpan = '<span class="chip-state">✓</span>';
     } else if (activo) {
       cls += ' selected';
-      stateSpan = `<span class="chip-state">•</span>`;
+      stateSpan = '<span class="chip-state">•</span>';
     }
 
     return `
@@ -2081,7 +2207,6 @@ function renderPanelEmpaqueHtml(m, draft) {
     </div>
   `;
 
-  // Bloque de seguridad por si quedó alguna foto guardada en v1.2 sin equipo asignado
   const huerfanos = slotsHuerfanos(m.id);
   const huerfanosHtml = huerfanos.map((slot, idx) => {
     const opciones = m.validatorOptions
@@ -2171,7 +2296,7 @@ function construirTarjetaModuloHtml(tab, m) {
   const usaVal = moduloUsaValidador(m.id);
   const fotosCount = fotosListas(draft).length;
   const enColaCount = state.cola.filter((c) => c.moduloId === m.id).length;
-  const hasSessionPdf = Boolean(state.lastPdfByModule[m.id]);
+  const hasTabPdf = Boolean(state.lastPdfByTab[tab.key]);
   const hasErrorSet = Boolean(state.invalidEquipos[m.id] && state.invalidEquipos[m.id].size > 0);
 
   let cardClass = 'module-card';
@@ -2223,8 +2348,8 @@ function construirTarjetaModuloHtml(tab, m) {
     ? `
       <div class="last-sent-row">
         <div class="last-sent">Último envío: ${escapeHtml(draft.ultimoEnvio.hora)} · ${draft.ultimoEnvio.cantidadFotos} foto(s) · ${escapeHtml(draft.ultimoEnvio.idEnvio)}</div>
-        ${hasSessionPdf
-          ? `<button type="button" class="btn btn-secondary btn-sm" data-action="open-last-pdf" data-modulo="${m.id}">📄 PDF / WA</button>`
+        ${hasTabPdf
+          ? `<button type="button" class="btn btn-secondary btn-sm" data-action="open-tab-pdf" data-tab="${tab.key}">📄 PDF ${escapeHtml(tab.area)}</button>`
           : ''
         }
       </div>
@@ -2246,6 +2371,19 @@ function construirTarjetaModuloHtml(tab, m) {
     `;
 
   const showClearBtn = tieneContenido(draft);
+  const clearHtml = showClearBtn
+    ? `
+      <div class="module-clean-row">
+        <button type="button" class="btn btn-ghost btn-sm" data-action="clear-module" data-modulo="${m.id}">
+          Limpiar este bloque
+        </button>
+      </div>
+    `
+    : '';
+
+  const footerHtml = (addGlobalBtn || clearHtml)
+    ? `<div class="module-footer">${addGlobalBtn}${clearHtml}</div>`
+    : '';
 
   return `
     <article class="${cardClass}" id="card-${m.id}">
@@ -2267,39 +2405,13 @@ function construirTarjetaModuloHtml(tab, m) {
         ${bodyHtml}
       </div>
 
-      <div class="module-footer">
-        ${addGlobalBtn}
-        <div class="module-send-row">
-          <button
-            type="button"
-            class="btn btn-primary"
-            data-action="send-module"
-            data-modulo="${m.id}"
-            ${fotosCount === 0 || state.isSending ? 'disabled' : ''}
-          >
-            📤 Enviar y PDF${fotosCount > 0 ? ` (${fotosCount})` : ''}
-          </button>
-          <button
-            type="button"
-            class="btn btn-secondary"
-            data-action="draft-pdf"
-            data-modulo="${m.id}"
-            ${fotosCount === 0 || state.isSending ? 'disabled' : ''}
-          >
-            📄 PDF
-          </button>
-          ${showClearBtn
-            ? `<button type="button" class="btn btn-ghost" data-action="clear-module" data-modulo="${m.id}">Limpiar</button>`
-            : ''
-          }
-        </div>
-      </div>
+      ${footerHtml}
     </article>
   `;
 }
 
 function renderModulos() {
-  const tab = TABS.find((t) => t.key === state.meta.activeTab) || TABS[0];
+  const tab = TAB_MAP.get(state.meta.activeTab) || TABS[0];
   const container = document.getElementById('modulesContainer');
   container.innerHTML = tab.modulos.map((m) => construirTarjetaModuloHtml(tab, m)).join('');
 }
@@ -2307,7 +2419,7 @@ function renderModulos() {
 function reemplazarTarjetaModulo(moduloId) {
   const info = MODULO_MAP.get(moduloId);
   if (!info || info.tabKey !== state.meta.activeTab) return;
-  const tab = TABS.find((t) => t.key === info.tabKey);
+  const tab = TAB_MAP.get(info.tabKey);
   const existing = document.getElementById(`card-${moduloId}`);
   if (!tab || !existing) {
     renderModulos();
@@ -2319,41 +2431,65 @@ function reemplazarTarjetaModulo(moduloId) {
 }
 
 function actualizarContadoresYResumen() {
-  let totalModulosConFoto = 0;
-  let totalFotos = 0;
+  let activeTabModulos = 0;
+  let activeTabFotos = 0;
+  let otrasPestanasFotos = 0;
 
   TABS.forEach((tab) => {
-    let tabConFoto = 0;
+    let tabModulos = 0;
+    let tabFotos = 0;
     tab.modulos.forEach((m) => {
       const n = fotosListas(state.borradores[m.id]).length;
       if (n > 0) {
-        tabConFoto++;
-        totalModulosConFoto++;
-        totalFotos += n;
+        tabModulos++;
+        tabFotos += n;
       }
     });
     const badge = document.getElementById(`count-${tab.key}`);
-    if (badge) badge.textContent = String(tabConFoto);
+    if (badge) badge.textContent = String(tabFotos);
+
+    if (tab.key === state.meta.activeTab) {
+      activeTabModulos = tabModulos;
+      activeTabFotos = tabFotos;
+    } else {
+      otrasPestanasFotos += tabFotos;
+    }
   });
 
-  document.getElementById('readySummary').textContent =
-    `${totalModulosConFoto} autocontrol(es) con foto`;
-  document.getElementById('photoSummary').textContent =
-    `${totalFotos} foto(s) lista(s) para enviar`;
+  const activeTab = TAB_MAP.get(state.meta.activeTab) || TABS[0];
+  const pagsEstimadas = activeTabFotos > 0
+    ? Math.ceil(activeTabFotos / CONFIG.PDF_ITEMS_PER_PAGE)
+    : 0;
 
-  const btnAll = document.getElementById('btnSendAll');
-  btnAll.disabled = totalModulosConFoto === 0 || state.isSending;
-  btnAll.textContent = state.isSending
+  document.getElementById('readySummary').textContent =
+    `${activeTab.icon} ${activeTab.area}: ${activeTabFotos} foto(s)`;
+
+  let subText = '';
+  if (activeTabFotos === 0) {
+    subText = otrasPestanasFotos > 0
+      ? `Sin fotos aquí · ${otrasPestanasFotos} en otras pestañas`
+      : 'Agrega al menos 1 foto en esta pestaña';
+  } else {
+    subText = `${activeTabModulos} módulo(s) · PDF de ${pagsEstimadas} pág.`;
+    if (otrasPestanasFotos > 0) {
+      subText += ` (+${otrasPestanasFotos} en otras)`;
+    }
+  }
+  document.getElementById('photoSummary').textContent = subText;
+
+  const btnPdf = document.getElementById('btnTabPdf');
+  const btnSend = document.getElementById('btnSendTab');
+  btnPdf.disabled = activeTabFotos === 0 || state.isSending;
+  btnSend.disabled = activeTabFotos === 0 || state.isSending;
+  btnSend.textContent = state.isSending
     ? 'Enviando...'
-    : `📤 Enviar y PDF (${totalModulosConFoto})`;
+    : `📤 Enviar ${activeTab.area}`;
 }
 
 function actualizarEstadoEnvioUI() {
   document.getElementById('btnRetryQueue').disabled = state.isSending;
-  document.getElementById('btnSendAll').disabled = state.isSending;
-  document.querySelectorAll('[data-action="send-module"], [data-action="draft-pdf"]').forEach((btn) => {
-    btn.disabled = state.isSending;
-  });
+  document.getElementById('btnTabPdf').disabled = state.isSending;
+  document.getElementById('btnSendTab').disabled = state.isSending;
 }
 
 function actualizarEstadoRed() {
