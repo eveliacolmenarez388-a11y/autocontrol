@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./style.css?v=1.5.0" />
 </head>
 <body>
   <header class="app-header">
@@ -30,7 +30,7 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <h1>AUTOCONTROL</h1>
-            <span class="version-badge" id="versionBadge">v1.4</span>
+            <span class="version-badge" id="versionBadge">v1.5</span>
           </div>
           <p class="brand-subtitle">Empresas Polar · Registro fotográfico</p>
         </div>
@@ -73,7 +73,7 @@
         </label>
       </div>
       <div class="meta-hint">
-        Tus fotos se guardan automáticamente en este teléfono. Al enviar abajo, se sube <strong>toda la pestaña activa</strong> a Sheets y se arma <strong>1 solo PDF</strong> compacto (hasta 4 fotos por hoja) listo para WhatsApp.
+        Tus fotos se guardan automáticamente en este teléfono. Pulsa el botón de enviar abajo para subir <strong>toda la pestaña activa</strong> a Sheets y generar <strong>1 solo PDF</strong> (hasta 4 fotos por hoja) listo para WhatsApp.
       </div>
     </section>
 
@@ -108,21 +108,16 @@
     <section id="modulesContainer" class="modules-list" aria-live="polite"></section>
   </main>
 
-  <!-- Barra inferior fija: envía y genera PDF solo de la pestaña activa -->
+  <!-- Barra inferior fija: un solo botón de enviar por pestaña -->
   <div class="bottom-bar">
     <div class="bottom-bar-inner">
       <div class="bottom-summary">
         <strong id="readySummary">Fábrica: 0 foto(s)</strong>
         <span id="photoSummary">Agrega al menos 1 foto en esta pestaña</span>
       </div>
-      <div class="bottom-actions">
-        <button type="button" class="btn btn-secondary btn-sm" id="btnTabPdf" disabled>
-          📄 PDF
-        </button>
-        <button type="button" class="btn btn-primary" id="btnSendTab" disabled>
-          📤 Enviar Fábrica
-        </button>
-      </div>
+      <button type="button" class="btn btn-primary btn-send-single" id="btnSendTab" disabled>
+        📤 Enviar Fábrica
+      </button>
     </div>
   </div>
 
@@ -190,6 +185,6 @@
   <!-- Notificaciones toast -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
-  <script src="./app.js"></script>
+  <script src="./app.js?v=1.5.0"></script>
 </body>
 </html>
