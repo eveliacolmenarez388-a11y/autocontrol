@@ -30,7 +30,7 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <h1>AUTOCONTROL</h1>
-            <span class="version-badge" id="versionBadge">v1.1</span>
+            <span class="version-badge" id="versionBadge">v1.4</span>
           </div>
           <p class="brand-subtitle">Empresas Polar · Registro fotográfico</p>
         </div>
@@ -39,7 +39,7 @@
       <div class="status-pills">
         <span class="pill pill-net" id="netStatus">🟢 En línea</span>
         <span class="pill pill-save" id="saveStatus">💾 Guardado</span>
-        <button type="button" class="pill pill-btn hidden" id="btnLastPdf">📄 Último PDF</button>
+        <button type="button" class="pill pill-btn hidden" id="btnLastPdf">📄 PDFs</button>
         <button type="button" class="pill pill-install hidden" id="btnInstallApp">📲 Instalar</button>
       </div>
     </div>
@@ -73,7 +73,7 @@
         </label>
       </div>
       <div class="meta-hint">
-        Tus fotos y observaciones se guardan automáticamente en este teléfono. Puedes enviar 1 solo autocontrol o varios a la vez: cada envío queda en Sheets y te genera el PDF para WhatsApp.
+        Tus fotos se guardan automáticamente en este teléfono. Al enviar abajo, se sube <strong>toda la pestaña activa</strong> a Sheets y se arma <strong>1 solo PDF</strong> compacto (hasta 4 fotos por hoja) listo para WhatsApp.
       </div>
     </section>
 
@@ -108,16 +108,21 @@
     <section id="modulesContainer" class="modules-list" aria-live="polite"></section>
   </main>
 
-  <!-- Barra inferior fija de envío masivo -->
+  <!-- Barra inferior fija: envía y genera PDF solo de la pestaña activa -->
   <div class="bottom-bar">
     <div class="bottom-bar-inner">
       <div class="bottom-summary">
-        <strong id="readySummary">0 autocontroles con foto</strong>
-        <span id="photoSummary">0 foto(s) lista(s) para enviar</span>
+        <strong id="readySummary">Fábrica: 0 foto(s)</strong>
+        <span id="photoSummary">Agrega al menos 1 foto en esta pestaña</span>
       </div>
-      <button type="button" class="btn btn-primary" id="btnSendAll" disabled>
-        📤 Enviar y PDF
-      </button>
+      <div class="bottom-actions">
+        <button type="button" class="btn btn-secondary btn-sm" id="btnTabPdf" disabled>
+          📄 PDF
+        </button>
+        <button type="button" class="btn btn-primary" id="btnSendTab" disabled>
+          📤 Enviar Fábrica
+        </button>
+      </div>
     </div>
   </div>
 
@@ -132,7 +137,7 @@
     </p>
   </footer>
 
-  <!-- Modal de PDF listo y WhatsApp -->
+  <!-- Modal de PDF consolidado por pestaña y WhatsApp -->
   <div class="modal-backdrop hidden" id="pdfModal" role="dialog" aria-modal="true" aria-labelledby="pdfModalTitle">
     <div class="modal-card">
       <div class="modal-head">
@@ -143,6 +148,7 @@
         <button type="button" class="modal-close" id="pdfModalClose" aria-label="Cerrar">✕</button>
       </div>
       <div class="modal-body">
+        <div class="pdf-tab-switcher hidden" id="pdfTabSwitcher" role="tablist" aria-label="PDFs generados por pestaña"></div>
         <div class="pdf-info-box">
           <div class="pdf-filename" id="pdfFileName">AUTOCONTROL.pdf</div>
           <div class="pdf-meta" id="pdfFileMeta"></div>
