@@ -3,12 +3,12 @@
  *  FRONTEND PWA: AUTOCONTROL (Empresas Polar)
  *  Créditos: Christian Silva, Rober Aparicio,
  *            Evelia Colmenarez, Rafael Torres y Carlos Betancourt
- *  Versión: 1.6 (Diciembre 2026) — 1 hoja completa por autocontrol + Rotar 90°
+ *  Versión: 1.6.1 (Diciembre 2026) — 1 hoja completa por autocontrol + Rotar 90°
  * ============================================================
  */
 
 const CONFIG = {
-  APP_VERSION: 'v1.6',
+  APP_VERSION: 'v1.6.1',
   SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbw6AuJCfQLZJ85Sl88c1AbTPTbELa1zxfXcqXRBXmIkW5gq5-2oTK6FZXabTwFVzV0/exec',
   MAX_IMAGE_SIDE: 1600,   // Mayor nitidez para leer formatos y tablas manuscritas
   JPEG_QUALITY: 0.78,     // Equilibrio lectura/peso (~180–380 KB por hoja)
@@ -855,7 +855,7 @@ function pdfCirclePath(cx, cy, r) {
     `${(cx + r).toFixed(2)} ${cy.toFixed(2)} m`,
     `${(cx + r).toFixed(2)} ${(cy + k).toFixed(2)} ${(cx + k).toFixed(2)} ${(cy + r).toFixed(2)} ${cx.toFixed(2)} ${(cy + r).toFixed(2)} c`,
     `${(cx - k).toFixed(2)} ${(cy + r).toFixed(2)} ${(cx - r).toFixed(2)} ${(cy + k).toFixed(2)} ${(cx - r).toFixed(2)} ${cy.toFixed(2)} c`,
-    `${(cx - r).toFixed(2)} ${(cy - k).toFixed(2)} ${(cx - k).toFixed(2)} ${(cy - r).toFixed(2)} ${(cx - r).toFixed(2)} ${cy.toFixed(2)} c`,
+    `${(cx - r).toFixed(2)} ${(cy - k).toFixed(2)} ${(cx - k).toFixed(2)} ${(cy - r).toFixed(2)} ${cx.toFixed(2)} ${(cy - r).toFixed(2)} c`,
     `${(cx + k).toFixed(2)} ${(cy - r).toFixed(2)} ${(cx + r).toFixed(2)} ${(cy - k).toFixed(2)} ${(cx + r).toFixed(2)} ${cy.toFixed(2)} c`
   ].join('\n');
 }
@@ -915,7 +915,7 @@ function generarPdfBlob(report) {
     const imgName = `Im${idx + 1}`;
     const equipoTxt = String(item.equipo || '').trim();
     const obsTxt = String(item.observacion || '').trim();
-    const creditosTxt = 'Créditos: Christian Silva, Rober Aparicio, Evelia Colmenarez, Rafael Torres y Carlos Betancourd';
+    const creditosTxt = 'Créditos: Christian Silva, Rober Aparicio, Evelia Colmenarez, Rafael Torres y Carlos Betancourt';
 
     let c = '';
 
