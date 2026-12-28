@@ -3,12 +3,12 @@
  *  FRONTEND PWA: AUTOCONTROL (Empresas Polar)
  *  Créditos: Christian Silva, Rober Aparicio,
  *            Evelia Colmenarez, Rafael Torres y Carlos Betancourt
- *  Versión: 1.6.1 (Diciembre 2026) — 1 hoja completa por autocontrol + Rotar 90°
+ *  Versión: 1.7 (Diciembre 2026) — Auto-limpieza tras envío + Botón Limpiar
  * ============================================================
  */
 
 const CONFIG = {
-  APP_VERSION: 'v1.6.1',
+  APP_VERSION: 'v1.7',
   SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbw6AuJCfQLZJ85Sl88c1AbTPTbELa1zxfXcqXRBXmIkW5gq5-2oTK6FZXabTwFVzV0/exec',
   MAX_IMAGE_SIDE: 1600,   // Mayor nitidez para leer formatos y tablas manuscritas
   JPEG_QUALITY: 0.78,     // Equilibrio lectura/peso (~180–380 KB por hoja)
@@ -96,7 +96,8 @@ const state = {
     fecha: fechaLocalHoy(),
     turno: turnoSugerido(),
     supervisor: '',
-    activeTab: 'fabrica'
+    activeTab: 'fabrica',
+    diaGuardado: fechaLocalHoy()
   },
   borradores: {},
   cola: [],
@@ -136,6 +137,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   try {
     db = await abrirBD();
     await cargarBorradoresYCola();
+    sincronizarFechaSiSinPendientes();
     renderTodo();
   } catch (err) {
     mostrarToast('⚠️ Almacenamiento local limitado en este navegador.', 'warn', 4000);
@@ -324,7 +326,6 @@ function crearBorradorVacio(moduloId) {
     equiposSeleccionados: [],
     slots: usaVal ? [] : [crearSlotVacio('')],
     estado: 'vacio',
-    ultimoEnvio: null,
     actualizadoEn: Date.now()
   };
 }
@@ -371,6 +372,28 @@ function tieneContenido(draft) {
   );
 }
 
+function totalFotosEnTodasLasPestanas() {
+  let total = 0;
+  TABS.forEach((tab) => {
+    tab.modulos.forEach((m) => {
+      total += fotosListas(state.borradores[m.id]).length;
+    });
+  });
+  return total;
+}
+
+function resumenPendientesPorPestana() {
+  const lista = [];
+  TABS.forEach((tab) => {
+    let n = 0;
+    tab.modulos.forEach((m) => {
+      n += fotosListas(state.borradores[m.id]).length;
+    });
+    if (n > 0) lista.push(`${tab.area} (${n})`);
+  });
+  return lista;
+}
+
 function equipoEsInvalido(moduloId, equipo) {
   return Boolean(state.invalidEquipos[moduloId] && state.invalidEquipos[moduloId].has(equipo));
 }
@@ -396,6 +419,7 @@ function cargarMetaLocal() {
     const raw = localStorage.getItem(CONFIG.META_KEY);
     if (!raw) return;
     const saved = JSON.parse(raw);
+    state.meta.diaGuardado = typeof saved.diaGuardado === 'string' ? saved.diaGuardado : '';
     if (saved.fecha) state.meta.fecha = saved.fecha;
     if (saved.turno === '6-18' || saved.turno === '18-6' || saved.turno === '') {
       state.meta.turno = saved.turno;
@@ -407,9 +431,20 @@ function cargarMetaLocal() {
 
 function guardarMetaLocal() {
   try {
+    state.meta.diaGuardado = fechaLocalHoy();
     localStorage.setItem(CONFIG.META_KEY, JSON.stringify(state.meta));
   } catch (e) {}
   indicadorGuardado('💾 Guardado', false);
+}
+
+function sincronizarFechaSiSinPendientes() {
+  const hoy = fechaLocalHoy();
+  if (totalFotosEnTodasLasPestanas() === 0 && state.cola.length === 0 && state.meta.diaGuardado !== hoy) {
+    state.meta.fecha = hoy;
+    state.meta.turno = turnoSugerido();
+    guardarMetaLocal();
+    sincronizarControlesMeta();
+  }
 }
 
 function conTimeout(promesa, ms) {
@@ -486,6 +521,20 @@ function idbDelete(storeName, key) {
   );
 }
 
+function idbClear(storeName) {
+  return conTimeout(
+    new Promise((resolve, reject) => {
+      if (!db) return resolve();
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Error al limpiar'));
+      tx.onabort = () => reject(tx.error || new Error('Limpieza cancelada'));
+      tx.objectStore(storeName).clear();
+    }),
+    CONFIG.IDB_TIMEOUT_MS
+  );
+}
+
 async function cargarBorradoresYCola() {
   const [borradoresArr, colaArr] = await Promise.all([
     idbGetAll('borradores').catch(() => []),
@@ -545,6 +594,13 @@ async function cargarBorradoresYCola() {
         : [crearSlotVacio('')];
     }
 
+    // Limpieza automática de tarjetas viejas marcadas como "enviado" sin fotos pendientes
+    if (b.estado === 'enviado' && !tieneContenido(b)) {
+      idbDelete('borradores', b.moduloId).catch(() => {});
+      state.borradores[b.moduloId] = crearBorradorVacio(b.moduloId);
+      return;
+    }
+
     state.borradores[b.moduloId] = b;
   });
 
@@ -557,6 +613,23 @@ async function cargarBorradoresYCola() {
 function guardarBorradorEnFondo(moduloId) {
   const draft = state.borradores[moduloId];
   if (!draft) return Promise.resolve();
+
+  // Si está vacío y no tiene cola asociada, eliminar de IndexedDB para mantener la BD limpia
+  if (!tieneContenido(draft) && draft.estado !== 'cola') {
+    dirtyModules.delete(moduloId);
+    if (!db) {
+      indicadorGuardado('💾 Guardado', false);
+      return Promise.resolve();
+    }
+    return idbDelete('borradores', moduloId)
+      .then(() => {
+        indicadorGuardado('💾 Guardado', false);
+      })
+      .catch(() => {
+        indicadorGuardado('💾 Guardado', false);
+      });
+  }
+
   draft.actualizadoEn = Date.now();
   dirtyModules.add(moduloId);
   indicadorGuardado('Guardando...', true);
@@ -574,6 +647,53 @@ function guardarBorradorEnFondo(moduloId) {
     .catch(() => {
       indicadorGuardado('⚠️ Sin espacio local', true);
     });
+}
+
+/* ================= LIMPIEZA GENERAL / NUEVO TURNO ================= */
+
+async function limpiarTodoFormulario(pedirConfirmacion = true) {
+  if (state.isSending) return;
+
+  const pendientesLista = resumenPendientesPorPestana();
+  const totalPend = totalFotosEnTodasLasPestanas();
+  const hayCola = state.cola.length > 0;
+
+  if (pedirConfirmacion) {
+    let msg = '';
+    if (totalPend > 0) {
+      msg = `Todavía tienes ${totalPend} foto(s) sin enviar en: ${pendientesLista.join(', ')}.\n\n¿Seguro que quieres borrar todo y empezar de cero?`;
+    } else {
+      msg = '¿Realizar limpieza para iniciar un nuevo turno?\n\nSe actualizará la fecha a hoy, el turno al actual, se borrará el nombre del supervisor y se quitarán los PDFs de pantalla.';
+    }
+    if (hayCola) {
+      msg += `\n\n(Los ${state.cola.length} envío(s) en cola se conservarán para sincronizar.)`;
+    }
+    if (!confirm(msg)) return;
+  }
+
+  dirtyModules.clear();
+  state.invalidEquipos = {};
+  MODULO_MAP.forEach((info, moduloId) => {
+    state.borradores[moduloId] = crearBorradorVacio(moduloId);
+  });
+
+  if (db) {
+    await idbClear('borradores').catch(() => {});
+  }
+
+  state.meta.fecha = fechaLocalHoy();
+  state.meta.turno = turnoSugerido();
+  state.meta.supervisor = '';
+  guardarMetaLocal();
+  sincronizarControlesMeta();
+
+  state.lastPdf = null;
+  state.lastPdfByTab = {};
+  actualizarBotonPdfs();
+  cerrarModalPdf();
+
+  renderTodo();
+  mostrarToast('🧹 Limpieza completada. Listo para nuevo registro.', 'ok', 3200);
 }
 
 /* ================= COMPRESIÓN Y ROTACIÓN DE IMÁGENES ================= */
@@ -855,16 +975,11 @@ function pdfCirclePath(cx, cy, r) {
     `${(cx + r).toFixed(2)} ${cy.toFixed(2)} m`,
     `${(cx + r).toFixed(2)} ${(cy + k).toFixed(2)} ${(cx + k).toFixed(2)} ${(cy + r).toFixed(2)} ${cx.toFixed(2)} ${(cy + r).toFixed(2)} c`,
     `${(cx - k).toFixed(2)} ${(cy + r).toFixed(2)} ${(cx - r).toFixed(2)} ${(cy + k).toFixed(2)} ${(cx - r).toFixed(2)} ${cy.toFixed(2)} c`,
-    `${(cx - r).toFixed(2)} ${(cy - k).toFixed(2)} ${(cx - k).toFixed(2)} ${(cy - r).toFixed(2)} ${cx.toFixed(2)} ${(cy - r).toFixed(2)} c`,
+    `${(cx - r).toFixed(2)} ${(cy - k).toFixed(2)} ${(cx - k).toFixed(2)} ${(cy - r).toFixed(2)} ${(cx - r).toFixed(2)} ${cy.toFixed(2)} c`,
     `${(cx + k).toFixed(2)} ${(cy - r).toFixed(2)} ${(cx + r).toFixed(2)} ${(cy - k).toFixed(2)} ${(cx + r).toFixed(2)} ${cy.toFixed(2)} c`
   ].join('\n');
 }
 
-/**
- * Genera 1 solo PDF por pestaña con 1 hoja completa por autocontrol/foto.
- * Ajusta cada hoja automáticamente a Carta Vertical (612×792) o Carta Horizontal (792×612)
- * según la orientación de la foto para maximizar la legibilidad.
- */
 function generarPdfBlob(report) {
   const validItems = [];
   for (const item of (report.items || [])) {
@@ -942,7 +1057,7 @@ function generarPdfBlob(report) {
       c += pdfText('F1', 7.2, 538, 576, 'Estado: ' + (wrapText(report.estadoTexto || 'Registrado', 44, 1)[0] || ''));
       c += pdfText('F1', 7.0, 538, 563, 'Generado: ' + (report.fechaHoraGen || ''));
 
-      // Barra de datos + autocontrol en una sola franja compacta
+      // Barra de datos + autocontrol
       c += '0.902 0.941 0.980 rg 0.773 0.851 0.925 RG 1 w 26 496 740 46 re B\n';
       c += '0.773 0.851 0.925 RG 0.8 w 356 502 m 356 536 l S\n';
 
@@ -978,7 +1093,7 @@ function generarPdfBlob(report) {
       c += '0.106 0.165 0.231 rg\n';
       c += pdfText('F2', 9.2, 702, 511, `${idx + 1} de ${totalPages}`);
 
-      // Marco amplio de foto (740 × 394 pt)
+      // Marco amplio de foto
       c += '1 1 1 rg 0.720 0.810 0.900 RG 1 w 26 94 740 394 re B\n';
       c += dibujarImagenAjustada(imgName, dims, 26, 94, 740, 394, 5);
 
@@ -1061,7 +1176,7 @@ function generarPdfBlob(report) {
         c += pdfText('F2', 10.5, 470, 656, wrapText(equipoTxt, 16, 1)[0] || equipoTxt);
       }
 
-      // Marco amplio de foto (560 × 536 pt)
+      // Marco amplio de foto
       c += '1 1 1 rg 0.720 0.810 0.900 RG 1 w 26 104 560 536 re B\n';
       c += dibujarImagenAjustada(imgName, dims, 26, 104, 560, 536, 5);
 
@@ -1207,6 +1322,18 @@ function construirTextoWhatsApp(report) {
   return lineas.join('\n');
 }
 
+function actualizarBotonPdfs() {
+  const btnLast = $('btnLastPdf');
+  if (!btnLast) return;
+  const count = Object.keys(state.lastPdfByTab).length;
+  if (count > 0) {
+    btnLast.classList.remove('hidden');
+    btnLast.textContent = `📄 PDFs (${count})`;
+  } else {
+    btnLast.classList.add('hidden');
+  }
+}
+
 function prepararYMostrarPdfPestana(tabKey, report) {
   try {
     const tab = TAB_MAP.get(tabKey);
@@ -1224,6 +1351,7 @@ function prepararYMostrarPdfPestana(tabKey, report) {
       fileName,
       whatsappText,
       statusText: enriched.estadoTexto,
+      idEnvio: enriched.idEnvio || '',
       photoCount,
       pages: totalPages,
       sizeKB
@@ -1232,8 +1360,7 @@ function prepararYMostrarPdfPestana(tabKey, report) {
     state.lastPdfByTab[tabKey] = pdfObj;
     state.lastPdf = pdfObj;
 
-    const btnLast = $('btnLastPdf');
-    if (btnLast) btnLast.classList.remove('hidden');
+    actualizarBotonPdfs();
     abrirModalPdf(pdfObj);
   } catch (err) {
     mostrarToast(`❌ No se pudo generar el PDF: ${err.message || err}`, 'err', 4500);
@@ -1273,13 +1400,22 @@ function abrirModalPdf(pdfObj) {
   const name = $('pdfFileName');
   const meta = $('pdfFileMeta');
   const tip = $('pdfShareTip');
+  const btnCleanModal = $('btnCleanAfterSend');
   const modal = $('pdfModal');
   if (!modal) return;
 
   if (title) title.textContent = `📄 PDF de ${pdfObj.area} listo`;
-  if (status) status.textContent = pdfObj.statusText;
+  if (status) status.textContent = `${pdfObj.statusText} · Pestaña limpiada`;
   if (name) name.textContent = pdfObj.fileName;
-  if (meta) meta.textContent = `${pdfObj.pages} hoja(s) (1 por foto) · ~${pdfObj.sizeKB} KB`;
+  if (meta) {
+    const idPart = pdfObj.idEnvio ? ` · ${pdfObj.idEnvio}` : '';
+    meta.textContent = `${pdfObj.pages} hoja(s) (1 por foto) · ~${pdfObj.sizeKB} KB${idPart}`;
+  }
+
+  if (btnCleanModal) {
+    const todoEnviado = totalFotosEnTodasLasPestanas() === 0 && state.cola.length === 0;
+    btnCleanModal.classList.toggle('hidden', !todoEnviado);
+  }
 
   renderPdfTabSwitcher(pdfObj.tabKey);
 
@@ -1444,7 +1580,7 @@ function enlazarEventosGlobales() {
       if (!slot) return;
 
       slot.observacion = textarea.value;
-      if (tieneContenido(draft) && draft.estado !== 'borrador') {
+      if (tieneContenido(draft)) {
         draft.estado = 'borrador';
       }
       dirtyModules.add(moduloId);
@@ -1458,6 +1594,8 @@ function enlazarEventosGlobales() {
 
   on('btnSendTab', 'click', () => enviarPestana(state.meta.activeTab));
   on('btnRetryQueue', 'click', procesarColaPendiente);
+  on('btnCleanAll', 'click', () => limpiarTodoFormulario(true));
+  on('btnCleanAfterSend', 'click', () => limpiarTodoFormulario(false));
 
   on('btnLastPdf', 'click', () => {
     const preferido = state.lastPdfByTab[state.meta.activeTab] || state.lastPdf;
@@ -1494,7 +1632,15 @@ function enlazarEventosGlobales() {
     if (!db || dirtyModules.size === 0) return;
     dirtyModules.forEach((moduloId) => {
       const draft = state.borradores[moduloId];
-      if (draft) {
+      if (!draft) {
+        dirtyModules.delete(moduloId);
+        return;
+      }
+      if (!tieneContenido(draft) && draft.estado !== 'cola') {
+        idbDelete('borradores', moduloId)
+          .then(() => dirtyModules.delete(moduloId))
+          .catch(() => {});
+      } else {
         idbPut('borradores', draft)
           .then(() => dirtyModules.delete(moduloId))
           .catch(() => {});
@@ -1558,7 +1704,7 @@ function toggleEquipoModulo(moduloId, valor) {
     limpiarErrorEquipo(moduloId, val);
   }
 
-  draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
+  draft.estado = tieneContenido(draft) ? 'borrador' : 'vacio';
 
   reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
@@ -1627,7 +1773,7 @@ function quitarFotoSlot(moduloId, slotId) {
   slot.pesoKB = 0;
   slot.width = 0;
   slot.height = 0;
-  draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
+  draft.estado = tieneContenido(draft) ? 'borrador' : 'vacio';
 
   reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
@@ -1659,7 +1805,7 @@ function eliminarSlot(moduloId, slotId) {
   if (slotsHuerfanos(moduloId).length === 0) {
     limpiarErrorEquipo(moduloId, '__LEGACY__');
   }
-  draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
+  draft.estado = tieneContenido(draft) ? 'borrador' : 'vacio';
   reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
   guardarBorradorEnFondo(moduloId);
@@ -1671,13 +1817,12 @@ function limpiarBorradorModulo(moduloId) {
   if (!confirm(`¿Seguro que quieres borrar la selección, fotos y observaciones guardadas de "${draft.modulo}"?`)) {
     return;
   }
-  draft.equiposSeleccionados = [];
-  draft.slots = moduloUsaValidador(moduloId) ? [] : [crearSlotVacio('')];
+  state.borradores[moduloId] = crearBorradorVacio(moduloId);
   delete state.invalidEquipos[moduloId];
-  draft.estado = draft.ultimoEnvio ? 'enviado' : 'vacio';
+  dirtyModules.delete(moduloId);
+  if (db) idbDelete('borradores', moduloId).catch(() => {});
   reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
-  guardarBorradorEnFondo(moduloId);
   mostrarToast('Borrador limpiado.', 'info');
 }
 
@@ -1916,20 +2061,24 @@ async function procesarEnvioDeModulo(moduloId) {
   const usaValidador = moduloUsaValidador(moduloId);
 
   if (equiposFallidos.size === 0) {
-    draft.equiposSeleccionados = [];
-    draft.slots = usaValidador ? [] : [crearSlotVacio('')];
+    // Limpieza automática completa del módulo enviado (vuelve a tarjeta limpia)
     delete state.invalidEquipos[moduloId];
-    if (guardadasDirecto > 0) {
-      draft.ultimoEnvio = {
-        idEnvio: ids.length === 1 ? ids[0] : `${ids.length} registros`,
-        hora: horaActualCorta(),
-        cantidadFotos: guardadasDirecto
-      };
-      draft.estado = 'enviado';
+    dirtyModules.delete(moduloId);
+
+    if (encoladas > 0) {
+      const limpioCola = crearBorradorVacio(moduloId);
+      limpioCola.estado = 'cola';
+      state.borradores[moduloId] = limpioCola;
+      await guardarBorradorEnFondo(moduloId);
     } else {
-      draft.estado = 'cola';
+      state.borradores[moduloId] = crearBorradorVacio(moduloId);
+      if (db) {
+        await idbDelete('borradores', moduloId).catch(() => {});
+      }
+      indicadorGuardado('💾 Guardado', false);
     }
   } else {
+    // Solo conserva los bloques con error para que el usuario no pierda fotos
     if (usaValidador) {
       const info = MODULO_MAP.get(moduloId);
       draft.equiposSeleccionados = ordenarEquipos(info, [...equiposFallidos].filter(Boolean));
@@ -1938,18 +2087,9 @@ async function procesarEnvioDeModulo(moduloId) {
       draft.slots = draft.slots.filter((s) => Boolean(s.base64));
       if (draft.slots.length === 0) draft.slots = [crearSlotVacio('')];
     }
-
-    if (guardadasDirecto > 0) {
-      draft.ultimoEnvio = {
-        idEnvio: ids.length === 1 ? ids[0] : `${ids.length} registros`,
-        hora: horaActualCorta(),
-        cantidadFotos: guardadasDirecto
-      };
-    }
     draft.estado = 'borrador';
+    await guardarBorradorEnFondo(moduloId);
   }
-
-  await guardarBorradorEnFondo(moduloId);
 
   return { guardadasDirecto, encoladas, fallidas, itemsPdf, ids };
 }
@@ -2006,7 +2146,11 @@ async function enviarPestana(tabKey) {
   if (totalDirecto > 0) resumen.push(`✅ ${totalDirecto} en Sheets`);
   if (totalEncoladas > 0) resumen.push(`🟠 ${totalEncoladas} en cola`);
   if (totalFallidas > 0) resumen.push(`❌ ${totalFallidas} con error`);
-  mostrarToast(`${tab.area}: ${resumen.join(' · ')}`, totalFallidas > 0 ? 'warn' : 'ok', 3800);
+  mostrarToast(
+    `${tab.area} enviada y limpiada: ${resumen.join(' · ')}`,
+    totalFallidas > 0 ? 'warn' : 'ok',
+    3800
+  );
 
   const fecha = state.meta.fecha.trim();
   const turno = state.meta.turno.trim();
@@ -2035,6 +2179,7 @@ async function procesarColaPendiente() {
 
   let enviados = 0;
   const restantes = [];
+  const modulosSincronizados = new Set();
 
   for (const item of state.cola) {
     try {
@@ -2050,18 +2195,7 @@ async function procesarColaPendiente() {
       const resp = await enviarPayloadAlServidor(payload);
       if (resp && resp.ok === true) {
         await idbDelete('cola', item.idEnvio).catch(() => {});
-        const draft = state.borradores[item.moduloId];
-        if (draft) {
-          draft.ultimoEnvio = {
-            idEnvio: resp.idEnvio || item.idEnvio,
-            hora: horaActualCorta(),
-            cantidadFotos: resp.guardadas || item.fotos.length
-          };
-          if (!tieneContenido(draft)) {
-            draft.estado = 'enviado';
-          }
-          guardarBorradorEnFondo(item.moduloId);
-        }
+        modulosSincronizados.add(item.moduloId);
         enviados++;
       } else {
         item.intentos = (item.intentos || 0) + 1;
@@ -2075,12 +2209,23 @@ async function procesarColaPendiente() {
     }
   }
 
+  // Limpiar los módulos que ya no tienen nada pendiente en cola ni en borrador
+  for (const moduloId of modulosSincronizados) {
+    const sigueEnCola = restantes.some((r) => r.moduloId === moduloId);
+    const draft = state.borradores[moduloId];
+    if (!sigueEnCola && draft && !tieneContenido(draft)) {
+      state.borradores[moduloId] = crearBorradorVacio(moduloId);
+      dirtyModules.delete(moduloId);
+      if (db) await idbDelete('borradores', moduloId).catch(() => {});
+    }
+  }
+
   state.cola = restantes;
   state.isSending = false;
   renderTodo();
 
   if (enviados > 0) {
-    mostrarToast(`✅ Cola sincronizada: ${enviados} envío(s) guardado(s) en Sheets.`, 'ok', 4000);
+    mostrarToast(`✅ Cola sincronizada y limpiada: ${enviados} envío(s) en Sheets.`, 'ok', 4000);
   } else {
     mostrarToast('⚠️ No se pudieron enviar los pendientes aún. Reintenta luego.', 'warn', 4000);
   }
@@ -2375,10 +2520,6 @@ function construirTarjetaModuloHtml(tab, m) {
     } else if (enColaCount > 0) {
       badgeClass += ' queue';
       badgeText = `🟠 ${enColaCount} en cola`;
-    } else if (draft.ultimoEnvio) {
-      cardClass += ' is-sent';
-      badgeClass += ' sent';
-      badgeText = '✅ Enviado';
     } else {
       badgeText = 'Ninguno elegido';
     }
@@ -2390,20 +2531,8 @@ function construirTarjetaModuloHtml(tab, m) {
     } else if (enColaCount > 0) {
       badgeClass += ' queue';
       badgeText = `🟠 ${enColaCount} en cola`;
-    } else if (draft.ultimoEnvio) {
-      cardClass += ' is-sent';
-      badgeClass += ' sent';
-      badgeText = '✅ Enviado';
     }
   }
-
-  const lastSentHtml = draft.ultimoEnvio
-    ? `
-      <div class="last-sent-row">
-        <div class="last-sent">Último envío: ${escapeHtml(draft.ultimoEnvio.hora)} · ${draft.ultimoEnvio.cantidadFotos} foto(s) · ${escapeHtml(draft.ultimoEnvio.idEnvio)}</div>
-      </div>
-    `
-    : '';
 
   const bodyHtml = usaVal
     ? renderPanelEmpaqueHtml(m, draft)
@@ -2446,7 +2575,6 @@ function construirTarjetaModuloHtml(tab, m) {
           </div>
           <span class="${badgeClass}">${escapeHtml(badgeText)}</span>
         </div>
-        ${lastSentHtml}
       </div>
 
       <div class="slots-list">
