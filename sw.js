@@ -1,9 +1,9 @@
-const CACHE_NAME = 'autocontrol-polar-v1.5.0';
+const CACHE_NAME = 'autocontrol-polar-v1.6.0';
 const CORE_ASSETS = [
   './',
   './index.html',
-  './style.css?v=1.5.0',
-  './app.js?v=1.5.0',
+  './style.css?v=1.6.0',
+  './app.js?v=1.6.0',
   './manifest.json',
   './icon.svg'
 ];
@@ -46,7 +46,6 @@ self.addEventListener('fetch', (event) => {
   // No cachear peticiones hacia Google Apps Script / Drive
   if (url.origin !== self.location.origin) return;
 
-  // Network-First con respaldo en caché (ignorando query strings si no coincide exacto)
   event.respondWith(
     fetch(req)
       .then((res) => {
