@@ -720,6 +720,15 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.slot-top-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .slot-label {
@@ -767,7 +776,7 @@ body {
 .preview-img {
   width: 100%;
   height: auto;
-  max-height: 280px;
+  max-height: 300px;
   object-fit: contain;
   display: block;
   background: #0F172A;
@@ -787,6 +796,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
 .obs-label {
@@ -805,7 +815,6 @@ body {
   font-size: 0.9rem;
 }
 
-/* Input oculto accesible compatible con labels nativos en Android/iOS */
 .file-input-hidden {
   position: absolute;
   width: 1px;
@@ -867,6 +876,15 @@ body {
   background: var(--polar-soft);
   color: var(--polar-dark);
   border: 1.5px solid var(--polar-border);
+}
+
+.btn-rotate {
+  background: var(--polar-soft);
+  color: var(--polar-blue);
+  border: 1px solid #9CC0E4;
+  padding: 5px 9px;
+  font-size: 0.74rem;
+  border-radius: 8px;
 }
 
 .btn-whatsapp {
