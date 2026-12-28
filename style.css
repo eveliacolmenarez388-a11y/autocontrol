@@ -148,6 +148,16 @@ body {
   cursor: pointer;
 }
 
+.pill-clean {
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  cursor: pointer;
+}
+
+.pill-clean:active {
+  background: rgba(255, 255, 255, 0.34);
+}
+
 .pill-install {
   background: #FFFFFF;
   color: var(--polar-blue);
@@ -334,10 +344,6 @@ body {
   box-shadow: 0 8px 22px rgba(220, 38, 38, 0.14);
 }
 
-.module-card.is-sent {
-  border-color: #22C55E;
-}
-
 .module-head {
   background: linear-gradient(135deg, var(--polar-dark) 0%, #004E95 100%);
   border-left: 6px solid var(--polar-cyan);
@@ -354,11 +360,6 @@ body {
 
 .module-card.has-error .module-head {
   border-left-color: #EF4444;
-}
-
-.module-card.is-sent .module-head {
-  background: linear-gradient(135deg, #064E3B 0%, #047857 100%);
-  border-left-color: #4ADE80;
 }
 
 .module-title-row {
@@ -405,10 +406,6 @@ body {
   line-height: 1.1;
 }
 
-.module-card.is-sent .module-eyebrow {
-  color: #A7F3D0;
-}
-
 .module-title {
   margin: 0;
   font-size: 1.01rem;
@@ -445,25 +442,6 @@ body {
   background: #FFEDD5;
   border-color: #FDBA74;
   color: #9A3412;
-}
-
-.module-badge.sent {
-  background: var(--ok-soft);
-  border-color: #86EFAC;
-  color: var(--ok-text);
-}
-
-.last-sent-row {
-  background: rgba(0, 0, 0, 0.18);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  padding: 6px 9px;
-  border-radius: 9px;
-}
-
-.last-sent {
-  font-size: 0.73rem;
-  color: #ECFDF5;
-  font-weight: 600;
 }
 
 /* Cuerpo de la tarjeta */
@@ -876,6 +854,16 @@ body {
   background: var(--polar-soft);
   color: var(--polar-dark);
   border: 1.5px solid var(--polar-border);
+}
+
+.btn-clean {
+  background: #F1F5F9;
+  color: var(--polar-dark);
+  border: 1.5px solid #94A3B8;
+}
+
+.btn-clean:hover:not(:disabled) {
+  background: #E2E8F0;
 }
 
 .btn-rotate {
