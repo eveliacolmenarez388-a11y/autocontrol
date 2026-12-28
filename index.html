@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./style.css?v=1.6.1" />
+  <link rel="stylesheet" href="./style.css?v=1.7.0" />
 </head>
 <body>
   <header class="app-header">
@@ -30,7 +30,7 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <h1>AUTOCONTROL</h1>
-            <span class="version-badge" id="versionBadge">v1.6.1</span>
+            <span class="version-badge" id="versionBadge">v1.7</span>
           </div>
           <p class="brand-subtitle">Empresas Polar · Registro fotográfico</p>
         </div>
@@ -40,6 +40,7 @@
         <span class="pill pill-net" id="netStatus">🟢 En línea</span>
         <span class="pill pill-save" id="saveStatus">💾 Guardado</span>
         <button type="button" class="pill pill-btn hidden" id="btnLastPdf">📄 PDFs</button>
+        <button type="button" class="pill pill-clean" id="btnCleanAll">🧹 Limpiar</button>
         <button type="button" class="pill pill-install hidden" id="btnInstallApp">📲 Instalar</button>
       </div>
     </div>
@@ -73,7 +74,7 @@
         </label>
       </div>
       <div class="meta-hint">
-        Tus fotos se guardan automáticamente en este teléfono. Pulsa el botón de enviar abajo para subir <strong>toda la pestaña activa</strong> a Sheets y generar <strong>1 solo PDF</strong> (<strong>1 hoja completa por autocontrol</strong>, en vertical u horizontal según la foto) listo para WhatsApp.
+        Tus fotos se guardan automáticamente en este teléfono. Al enviar una pestaña, se sube a Sheets, se arma <strong>1 solo PDF</strong> (1 hoja completa por autocontrol) y la pestaña se <strong>limpia sola</strong>. Usa <strong>🧹 Limpiar</strong> arriba para iniciar un nuevo turno.
       </div>
     </section>
 
@@ -157,6 +158,9 @@
         <button type="button" class="btn btn-secondary btn-block" id="btnShareTextWa">
           💬 Enviar solo texto a WhatsApp
         </button>
+        <button type="button" class="btn btn-clean btn-block hidden" id="btnCleanAfterSend">
+          🧹 Finalizar y limpiar turno
+        </button>
         <p class="modal-tip" id="pdfShareTip">
           Al pulsar <strong>Compartir PDF por WhatsApp</strong> se abrirá el menú de tu teléfono con el archivo PDF adjunto. Elige WhatsApp y tu grupo o contacto.
         </p>
@@ -185,6 +189,6 @@
   <!-- Notificaciones toast -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
-  <script src="./app.js?v=1.6.1"></script>
+  <script src="./app.js?v=1.7.0"></script>
 </body>
 </html>
