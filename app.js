@@ -2,19 +2,19 @@
  * ============================================================
  *  FRONTEND PWA: AUTOCONTROL (Empresas Polar)
  *  Créditos: Christian Silva, Rober Aparicio,
- *            Evelia Colmenarez, Rafael Torres y Carlos Betancourd
- *  Versión: 1.5 (Diciembre 2026) — Un solo botón Enviar + Fixes cámara/Empaque
+ *            Evelia Colmenarez, Rafael Torres y Carlos Betancourt
+ *  Versión: 1.6 (Diciembre 2026) — 1 hoja completa por autocontrol + Rotar 90°
  * ============================================================
  */
 
 const CONFIG = {
-  APP_VERSION: 'v1.5',
+  APP_VERSION: 'v1.6',
   SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbw6AuJCfQLZJ85Sl88c1AbTPTbELa1zxfXcqXRBXmIkW5gq5-2oTK6FZXabTwFVzV0/exec',
-  MAX_IMAGE_SIDE: 1280,   // Resolución óptima para leer formatos y pesar poco
-  JPEG_QUALITY: 0.72,     // Peso típico resultante: ~100–220 KB por foto
-  SEND_TIMEOUT_MS: 45000,
+  MAX_IMAGE_SIDE: 1600,   // Mayor nitidez para leer formatos y tablas manuscritas
+  JPEG_QUALITY: 0.78,     // Equilibrio lectura/peso (~180–380 KB por hoja)
+  ROTATE_QUALITY: 0.82,   // Conserva nitidez al rotar manualmente
+  SEND_TIMEOUT_MS: 60000, // Margen adicional para conexiones móviles lentas
   IDB_TIMEOUT_MS: 4000,
-  PDF_ITEMS_PER_PAGE: 4,  // Cuadrícula compacta 2×2 por hoja
   META_KEY: 'autocontrol_polar_meta_v1',
   DB_NAME: 'autocontrol_polar_db',
   DB_VERSION: 1
@@ -131,7 +131,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   enlazarEventosGlobales();
   actualizarEstadoRed();
 
-  // Render inmediato para que pestañas y botones respondan desde el primer instante
   renderTodo();
 
   try {
@@ -577,13 +576,13 @@ function guardarBorradorEnFondo(moduloId) {
     });
 }
 
-/* ================= COMPRESIÓN DE IMÁGENES ================= */
+/* ================= COMPRESIÓN Y ROTACIÓN DE IMÁGENES ================= */
 
 function esArchivoImagenValido(file) {
   if (!file) return false;
   const type = String(file.type || '').toLowerCase();
   if (type.startsWith('image/')) return true;
-  if (type === '') return true; // Algunos Android/cámaras omiten MIME type
+  if (type === '') return true;
   return /\.(jpe?g|png|webp|gif|heic|heif|bmp)$/i.test(String(file.name || ''));
 }
 
@@ -660,7 +659,6 @@ async function comprimirImagen(file) {
     throw new Error('Selecciona un archivo de imagen válido.');
   }
 
-  // 1) Intentar createImageBitmap (respeta rotación EXIF en Android/iOS)
   if (typeof window.createImageBitmap === 'function') {
     try {
       const bitmap = await window.createImageBitmap(file);
@@ -669,27 +667,66 @@ async function comprimirImagen(file) {
       } finally {
         if (bitmap.close) bitmap.close();
       }
-    } catch (e) {
-      // Continuar al respaldo
-    }
+    } catch (e) {}
   }
 
-  // 2) Respaldo con Object URL
   if (window.URL && URL.createObjectURL) {
     try {
       const objUrl = URL.createObjectURL(file);
       return await cargarImagenDesdeSrc(objUrl, () => URL.revokeObjectURL(objUrl));
-    } catch (e) {
-      // Continuar al respaldo FileReader
-    }
+    } catch (e) {}
   }
 
-  // 3) Respaldo final con FileReader Data URL
   const rawDataUrl = await leerArchivoComoDataUrl(file);
   return await cargarImagenDesdeSrc(rawDataUrl, null);
 }
 
-/* ================= GENERADOR PDF 1.4 COMPACTO POR PESTAÑA ================= */
+async function rotarFotoSlot(moduloId, slotId) {
+  const draft = state.borradores[moduloId];
+  if (!draft) return;
+  const slot = draft.slots.find((s) => s.id === slotId);
+  if (!slot || !slot.base64) return;
+
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('No se pudo rotar la imagen.'));
+      i.src = slot.base64;
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalHeight;
+    canvas.height = img.naturalWidth;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Error al inicializar canvas.');
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate(Math.PI / 2);
+    ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', CONFIG.ROTATE_QUALITY);
+    const commaIdx = dataUrl.indexOf(',');
+    const b64Len = commaIdx >= 0 ? dataUrl.length - commaIdx - 1 : dataUrl.length;
+
+    slot.base64 = dataUrl;
+    slot.mimeType = 'image/jpeg';
+    slot.width = canvas.width;
+    slot.height = canvas.height;
+    slot.pesoKB = Math.max(1, Math.round((b64Len * 3) / 4 / 1024));
+
+    reemplazarTarjetaModulo(moduloId);
+    actualizarContadoresYResumen();
+    guardarBorradorEnFondo(moduloId);
+    mostrarToast('↻ Foto rotada 90°', 'ok', 1600);
+  } catch (err) {
+    mostrarToast(`❌ ${err && err.message ? err.message : 'No se pudo rotar la foto.'}`, 'err', 3000);
+  }
+}
+
+/* ================= GENERADOR PDF 1.4: 1 HOJA POR AUTOCONTROL ================= */
 
 function dataUrlToBytes(dataUrl) {
   const parts = String(dataUrl || '').split(',');
@@ -818,19 +855,16 @@ function pdfCirclePath(cx, cy, r) {
     `${(cx + r).toFixed(2)} ${cy.toFixed(2)} m`,
     `${(cx + r).toFixed(2)} ${(cy + k).toFixed(2)} ${(cx + k).toFixed(2)} ${(cy + r).toFixed(2)} ${cx.toFixed(2)} ${(cy + r).toFixed(2)} c`,
     `${(cx - k).toFixed(2)} ${(cy + r).toFixed(2)} ${(cx - r).toFixed(2)} ${(cy + k).toFixed(2)} ${(cx - r).toFixed(2)} ${cy.toFixed(2)} c`,
-    `${(cx - r).toFixed(2)} ${(cy - k).toFixed(2)} ${(cx - k).toFixed(2)} ${(cy - r).toFixed(2)} ${cx.toFixed(2)} ${(cy - r).toFixed(2)} c`,
+    `${(cx - r).toFixed(2)} ${(cy - k).toFixed(2)} ${(cx - k).toFixed(2)} ${(cy - r).toFixed(2)} ${(cx - r).toFixed(2)} ${cy.toFixed(2)} c`,
     `${(cx + k).toFixed(2)} ${(cy - r).toFixed(2)} ${(cx + r).toFixed(2)} ${(cy - k).toFixed(2)} ${(cx + r).toFixed(2)} ${cy.toFixed(2)} c`
   ].join('\n');
 }
 
-function dividirEnPaginas(items, perPage) {
-  const paginas = [];
-  for (let i = 0; i < items.length; i += perPage) {
-    paginas.push(items.slice(i, i + perPage));
-  }
-  return paginas;
-}
-
+/**
+ * Genera 1 solo PDF por pestaña con 1 hoja completa por autocontrol/foto.
+ * Ajusta cada hoja automáticamente a Carta Vertical (612×792) o Carta Horizontal (792×612)
+ * según la orientación de la foto para maximizar la legibilidad.
+ */
 function generarPdfBlob(report) {
   const validItems = [];
   for (const item of (report.items || [])) {
@@ -839,8 +873,8 @@ function generarPdfBlob(report) {
       const jpegBytes = dataUrlToBytes(item.base64);
       if (!jpegBytes || jpegBytes.length < 10) continue;
       const dims = readJpegSize(jpegBytes) || {
-        width: Number(item.width) || 1280,
-        height: Number(item.height) || 960
+        width: Number(item.width) || 1200,
+        height: Number(item.height) || 1600
       };
       validItems.push({ item, jpegBytes, dims });
     } catch (e) {}
@@ -850,20 +884,17 @@ function generarPdfBlob(report) {
     throw new Error('No hay fotos válidas para generar el PDF.');
   }
 
-  const paginasItems = dividirEnPaginas(validItems, CONFIG.PDF_ITEMS_PER_PAGE);
-  const totalPages = paginasItems.length;
+  const totalPages = validItems.length;
   const pageIds = [];
   const objDefs = [];
 
   objDefs.push(null, null, null, null);
   let nextId = 5;
-  let globalIdx = 0;
 
   const pdfText = (fontKey, size, x, y, text) =>
     `BT /${fontKey} ${size} Tf ${x.toFixed(2)} ${y.toFixed(2)} Td (${toWinAnsiEscaped(text)}) Tj ET\n`;
 
-  const dibujarImagenAjustada = (imgName, dims, bx, by, bw, bh) => {
-    const pad = 4;
+  const dibujarImagenAjustada = (imgName, dims, bx, by, bw, bh, pad = 5) => {
     const maxW = Math.max(10, bw - pad * 2);
     const maxH = Math.max(10, bh - pad * 2);
     const scale = Math.min(maxW / dims.width, maxH / dims.height);
@@ -874,220 +905,202 @@ function generarPdfBlob(report) {
     return `q ${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${drawX.toFixed(2)} ${drawY.toFixed(2)} cm /${imgName} Do Q\n`;
   };
 
-  paginasItems.forEach((pageItems, pIdx) => {
-    const pageXObjects = [];
+  validItems.forEach((entry, idx) => {
+    const { item, jpegBytes, dims } = entry;
+    const isLandscape = dims.width > dims.height;
+    const pw = isLandscape ? 792 : 612;
+    const ph = isLandscape ? 612 : 792;
+
+    const imgId = nextId++;
+    const imgName = `Im${idx + 1}`;
+    const equipoTxt = String(item.equipo || '').trim();
+    const obsTxt = String(item.observacion || '').trim();
+    const creditosTxt = 'Créditos: Christian Silva, Rober Aparicio, Evelia Colmenarez, Rafael Torres y Carlos Betancourd';
+
     let c = '';
 
-    // 1. Cabecera corporativa Empresas Polar
-    c += '0.000 0.176 0.353 rg 0 726 612 66 re f\n';
-    c += '0.220 0.741 0.973 rg 0 722 612 4 re f\n';
+    if (isLandscape) {
+      // ===== HOJA HORIZONTAL (792 × 612) =====
+      c += '0.000 0.176 0.353 rg 0 554 792 58 re f\n';
+      c += '0.220 0.741 0.973 rg 0 550 792 4 re f\n';
 
-    // Logo vectorial AUTOCONTROL
-    c += '1 1 1 rg 30 738 40 40 re f\n';
-    c += '0.000 0.231 0.443 rg 38 750 24 15 re f\n';
-    c += '0.000 0.231 0.443 rg 44 765 12 3.5 re f\n';
-    c += '1 1 1 rg\n' + pdfCirclePath(50, 757.5, 5.0) + '\nf\n';
-    c += '0.086 0.639 0.290 RG 1.7 w 1 J 1 j 46.8 757.5 m 49.0 755.3 l 53.2 759.7 l S\n';
+      // Logo
+      c += '1 1 1 rg 26 564 36 36 re f\n';
+      c += '0.000 0.231 0.443 rg 32.5 574 23 14.5 re f\n';
+      c += '0.000 0.231 0.443 rg 38.5 588.5 11 3.5 re f\n';
+      c += '1 1 1 rg\n' + pdfCirclePath(44, 581.25, 4.6) + '\nf\n';
+      c += '0.086 0.639 0.290 RG 1.6 w 1 J 1 j 41.1 581.25 m 43.1 579.25 l 47.0 583.25 l S\n';
 
-    // Títulos
-    c += '1 1 1 rg\n';
-    c += pdfText('F2', 18, 80, 761, 'AUTOCONTROL');
-    c += '0.800 0.878 0.961 rg\n';
-    c += pdfText('F1', 9.5, 80, 744, `Empresas Polar · Pestaña: ${report.area || ''}`);
+      c += '1 1 1 rg\n';
+      c += pdfText('F2', 17, 72, 584, 'AUTOCONTROL');
+      c += '0.800 0.878 0.961 rg\n';
+      c += pdfText('F1', 9, 72, 569, `Empresas Polar · Pestaña: ${report.area || ''}`);
 
-    // Datos de control derecha
-    c += '1 1 1 rg\n';
-    c += pdfText('F2', 7.6, 378, 766, 'ID: ' + (wrapText(report.idEnvio || 'BORRADOR', 36, 1)[0] || ''));
-    c += '0.859 0.918 0.996 rg\n';
-    c += pdfText('F1', 7.3, 378, 752, 'Estado: ' + (wrapText(report.estadoTexto || 'Registrado', 38, 1)[0] || ''));
-    c += pdfText('F1', 7.2, 378, 739, 'Generado: ' + (report.fechaHoraGen || ''));
+      c += '1 1 1 rg\n';
+      c += pdfText('F2', 7.4, 538, 589, 'ID: ' + (wrapText(report.idEnvio || 'BORRADOR', 42, 1)[0] || ''));
+      c += '0.859 0.918 0.996 rg\n';
+      c += pdfText('F1', 7.2, 538, 576, 'Estado: ' + (wrapText(report.estadoTexto || 'Registrado', 44, 1)[0] || ''));
+      c += pdfText('F1', 7.0, 538, 563, 'Generado: ' + (report.fechaHoraGen || ''));
 
-    // 2. Barra compacta de metadatos
-    c += '0.902 0.941 0.980 rg 0.773 0.851 0.925 RG 1 w 30 674 552 40 re B\n';
-    c += '0.000 0.231 0.443 rg\n';
-    c += pdfText('F2', 6.8, 40, 701, 'FECHA');
-    c += pdfText('F2', 6.8, 122, 701, 'TURNO');
-    c += pdfText('F2', 6.8, 180, 701, 'SUPERVISOR');
-    c += pdfText('F2', 6.8, 392, 701, 'ÁREA / PESTAÑA');
-    c += pdfText('F2', 6.8, 512, 701, 'TOTAL');
+      // Barra de datos + autocontrol en una sola franja compacta
+      c += '0.902 0.941 0.980 rg 0.773 0.851 0.925 RG 1 w 26 496 740 46 re B\n';
+      c += '0.773 0.851 0.925 RG 0.8 w 356 502 m 356 536 l S\n';
 
-    c += '0.106 0.165 0.231 rg\n';
-    c += pdfText('F1', 9.5, 40, 684, report.fecha || 'Sin fecha');
-    c += pdfText('F1', 9.5, 122, 684, report.turno || 'Sin turno');
-    c += pdfText('F1', 9.5, 180, 684, wrapText(report.supervisor || 'Sin especificar', 36, 1)[0] || '');
-    c += '0.000 0.231 0.443 rg\n';
-    c += pdfText('F2', 9.5, 392, 684, report.area || '');
-    c += pdfText('F2', 9.5, 512, 684, `${validItems.length} foto(s)`);
-
-    // 3. Dibujar tarjetas según cantidad en la página
-    const count = pageItems.length;
-
-    pageItems.forEach((entry, localIdx) => {
-      globalIdx++;
-      const { item, jpegBytes, dims } = entry;
-
-      const imgId = nextId++;
-      const imgName = `Im${globalIdx}`;
-      pageXObjects.push({ imgName, imgId });
-
-      objDefs[imgId - 1] = {
-        parts: [
-          asciiBytes(
-            `<< /Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} ` +
-            `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`
-          ),
-          jpegBytes,
-          asciiBytes('\nendstream\n')
-        ]
-      };
-
-      const equipoTxt = String(item.equipo || '').trim();
-      const obsTxt = String(item.observacion || '').trim();
-
-      if (count === 1) {
-        const cx = 30, cy = 48, cw = 552, ch = 616;
-        c += `1 1 1 rg 0.720 0.810 0.900 RG 1 w ${cx} ${cy} ${cw} ${ch} re B\n`;
-        c += `0.000 0.176 0.353 rg ${cx} ${cy + ch - 44} ${cw} 44 re f\n`;
-        c += '0.729 0.902 0.992 rg\n';
-        c += pdfText('F2', 7.2, cx + 12, cy + ch - 14, `FOTO ${globalIdx} DE ${validItems.length}`);
-
-        if (equipoTxt) {
-          c += `1 1 1 rg ${cx + cw - 86} ${cy + ch - 30} 74 18 re f\n`;
-          c += '0.000 0.231 0.443 rg\n';
-          c += pdfText('F2', 9.0, cx + cw - 78, cy + ch - 24, wrapText(equipoTxt, 12, 1)[0] || equipoTxt);
-        }
-
-        c += '1 1 1 rg\n';
-        const mLines = wrapText(item.modulo || '', equipoTxt ? 64 : 78, 2);
-        if (mLines.length === 1) {
-          c += pdfText('F2', 11, cx + 12, cy + ch - 33, mLines[0]);
-        } else {
-          c += pdfText('F2', 9.5, cx + 12, cy + ch - 26, mLines[0]);
-          c += pdfText('F2', 9.5, cx + 12, cy + ch - 38, mLines[1]);
-        }
-
-        c += `1 1 1 rg 0.820 0.875 0.930 RG 0.8 w ${cx + 10} ${cy + 96} ${cw - 20} ${ch - 150} re B\n`;
-        c += dibujarImagenAjustada(imgName, dims, cx + 10, cy + 96, cw - 20, ch - 150);
-
-        c += `0.972 0.984 0.996 rg 0.773 0.851 0.925 RG 0.8 w ${cx + 10} ${cy + 10} ${cw - 20} 76 re B\n`;
-        c += '0.000 0.231 0.443 rg\n';
-        c += pdfText('F2', 8.0, cx + 18, cy + 72, 'OBSERVACIÓN:');
-        if (obsTxt) {
-          c += '0.106 0.165 0.231 rg\n';
-          wrapText(obsTxt, 94, 4).forEach((ln, li) => {
-            c += pdfText('F1', 9.2, cx + 18, cy + 56 - li * 12, ln);
-          });
-        } else {
-          c += '0.353 0.420 0.490 rg\n';
-          c += pdfText('F1', 9.2, cx + 18, cy + 55, 'Sin observaciones registradas.');
-        }
-
-      } else if (count === 2) {
-        const cx = 30;
-        const cw = 552;
-        const ch = 302;
-        const cy = localIdx === 0 ? 362 : 48;
-
-        c += `1 1 1 rg 0.720 0.810 0.900 RG 1 w ${cx} ${cy} ${cw} ${ch} re B\n`;
-        c += `0.000 0.176 0.353 rg ${cx} ${cy + ch - 32} ${cw} 32 re f\n`;
-
-        if (equipoTxt) {
-          c += `1 1 1 rg ${cx + cw - 122} ${cy + ch - 24} 66 16 re f\n`;
-          c += '0.000 0.231 0.443 rg\n';
-          c += pdfText('F2', 8.2, cx + cw - 115, cy + ch - 19, wrapText(equipoTxt, 10, 1)[0] || equipoTxt);
-        }
-
-        c += '0.729 0.902 0.992 rg\n';
-        c += pdfText('F2', 7.5, cx + cw - 48, cy + ch - 19, `#${globalIdx}/${validItems.length}`);
-
-        c += '1 1 1 rg\n';
-        const mLines = wrapText(item.modulo || '', equipoTxt ? 62 : 76, 2);
-        if (mLines.length === 1) {
-          c += pdfText('F2', 9.6, cx + 10, cy + ch - 20, mLines[0]);
-        } else {
-          c += pdfText('F2', 8.2, cx + 10, cy + ch - 14, mLines[0]);
-          c += pdfText('F2', 8.2, cx + 10, cy + ch - 25, mLines[1]);
-        }
-
-        c += `1 1 1 rg 0.820 0.875 0.930 RG 0.8 w ${cx + 10} ${cy + 8} 328 ${ch - 48} re B\n`;
-        c += dibujarImagenAjustada(imgName, dims, cx + 10, cy + 8, 328, ch - 48);
-
-        c += `0.972 0.984 0.996 rg 0.773 0.851 0.925 RG 0.8 w ${cx + 348} ${cy + 8} 194 ${ch - 48} re B\n`;
-        c += '0.000 0.231 0.443 rg\n';
-        c += pdfText('F2', 7.8, cx + 356, cy + 244, 'OBSERVACIÓN:');
-        if (obsTxt) {
-          c += '0.106 0.165 0.231 rg\n';
-          wrapText(obsTxt, 33, 17).forEach((ln, li) => {
-            c += pdfText('F1', 8.2, cx + 356, cy + 229 - li * 11.8, ln);
-          });
-        } else {
-          c += '0.353 0.420 0.490 rg\n';
-          c += pdfText('F1', 8.2, cx + 356, cy + 229, 'Sin observaciones registradas.');
-        }
-
-      } else {
-        const col = localIdx % 2;
-        const row = Math.floor(localIdx / 2);
-        const cw = 270;
-        const ch = 302;
-        const cx = col === 0 ? 30 : 312;
-        const cy = row === 0 ? 362 : 48;
-
-        c += `1 1 1 rg 0.720 0.810 0.900 RG 1 w ${cx} ${cy} ${cw} ${ch} re B\n`;
-        c += `0.000 0.176 0.353 rg ${cx} ${cy + ch - 40} ${cw} 40 re f\n`;
-
-        c += '0.729 0.902 0.992 rg\n';
-        c += pdfText('F2', 6.8, cx + 8, cy + ch - 12, `FOTO #${globalIdx} DE ${validItems.length}`);
-
-        if (equipoTxt) {
-          c += `1 1 1 rg ${cx + cw - 66} ${cy + ch - 16} 58 13 re f\n`;
-          c += '0.000 0.231 0.443 rg\n';
-          c += pdfText('F2', 7.3, cx + cw - 60, cy + ch - 12, wrapText(equipoTxt, 9, 1)[0] || equipoTxt);
-        }
-
-        c += '1 1 1 rg\n';
-        const mLines = wrapText(item.modulo || '', 48, 2);
-        if (mLines.length === 1) {
-          c += pdfText('F2', 7.8, cx + 8, cy + ch - 29, mLines[0]);
-        } else {
-          c += pdfText('F2', 7.1, cx + 8, cy + ch - 23, mLines[0]);
-          c += pdfText('F2', 7.1, cx + 8, cy + ch - 33, mLines[1]);
-        }
-
-        c += `1 1 1 rg 0.820 0.875 0.930 RG 0.7 w ${cx + 8} ${cy + 68} ${cw - 16} 186 re B\n`;
-        c += dibujarImagenAjustada(imgName, dims, cx + 8, cy + 68, cw - 16, 186);
-
-        c += `0.972 0.984 0.996 rg 0.773 0.851 0.925 RG 0.7 w ${cx + 8} ${cy + 8} ${cw - 16} 54 re B\n`;
-        c += '0.000 0.231 0.443 rg\n';
-        c += pdfText('F2', 6.4, cx + 13, cy + 51, 'OBSERVACIÓN:');
-        if (obsTxt) {
-          c += '0.106 0.165 0.231 rg\n';
-          wrapText(obsTxt, 52, 4).forEach((ln, li) => {
-            c += pdfText('F1', 7.0, cx + 13, cy + 40 - li * 9.5, ln);
-          });
-        } else {
-          c += '0.353 0.420 0.490 rg\n';
-          c += pdfText('F1', 7.0, cx + 13, cy + 39, 'Sin observaciones.');
-        }
+      c += '0.000 0.231 0.443 rg\n';
+      c += pdfText('F2', 6.6, 36, 529, 'FECHA');
+      c += pdfText('F2', 6.6, 102, 529, 'TURNO');
+      c += pdfText('F2', 6.6, 146, 529, 'SUPERVISOR');
+      c += pdfText('F2', 6.6, 286, 529, 'ÁREA');
+      c += pdfText('F2', 6.6, 368, 529, 'AUTOCONTROL');
+      if (equipoTxt) {
+        c += pdfText('F2', 6.6, 622, 529, 'EQUIPO');
       }
-    });
+      c += pdfText('F2', 6.6, 702, 529, 'HOJA');
 
-    // 4. Pie de página con créditos
-    c += '0.773 0.851 0.925 RG 0.8 w 30 38 m 582 38 l S\n';
-    c += '0.353 0.420 0.490 rg\n';
-    c += pdfText(
-      'F1',
-      6.8,
-      30,
-      24,
-      'Créditos: Christian Silva, Rober Aparicio, Evelia Colmenarez, Rafael Torres y Carlos Betancourd'
-    );
-    c += '0.000 0.231 0.443 rg\n';
-    c += pdfText('F2', 7.5, 514, 24, `Página ${pIdx + 1} / ${totalPages}`);
+      c += '0.106 0.165 0.231 rg\n';
+      c += pdfText('F1', 9.0, 36, 511, report.fecha || 'Sin fecha');
+      c += pdfText('F1', 9.0, 102, 511, report.turno || 'Sin turno');
+      c += pdfText('F1', 9.0, 146, 511, wrapText(report.supervisor || 'Sin especificar', 24, 1)[0] || '');
+      c += pdfText('F1', 9.0, 286, 511, report.area || '');
+
+      const mLines = wrapText(item.modulo || '', equipoTxt ? 46 : 64, 2);
+      c += '0.000 0.231 0.443 rg\n';
+      if (mLines.length === 1) {
+        c += pdfText('F2', 9.4, 368, 511, mLines[0]);
+      } else {
+        c += pdfText('F2', 8.0, 368, 517, mLines[0]);
+        c += pdfText('F2', 8.0, 368, 505, mLines[1]);
+      }
+
+      if (equipoTxt) {
+        c += pdfText('F2', 10.0, 622, 511, wrapText(equipoTxt, 12, 1)[0] || equipoTxt);
+      }
+      c += '0.106 0.165 0.231 rg\n';
+      c += pdfText('F2', 9.2, 702, 511, `${idx + 1} de ${totalPages}`);
+
+      // Marco amplio de foto (740 × 394 pt)
+      c += '1 1 1 rg 0.720 0.810 0.900 RG 1 w 26 94 740 394 re B\n';
+      c += dibujarImagenAjustada(imgName, dims, 26, 94, 740, 394, 5);
+
+      // Observación
+      c += '0.972 0.984 0.996 rg 0.773 0.851 0.925 RG 0.9 w 26 38 740 48 re B\n';
+      c += '0.000 0.231 0.443 rg\n';
+      c += pdfText('F2', 7.5, 36, 73, 'OBSERVACIÓN:');
+      if (obsTxt) {
+        c += '0.106 0.165 0.231 rg\n';
+        wrapText(obsTxt, 140, 3).forEach((ln, li) => {
+          c += pdfText('F1', 8.2, 36, 62 - li * 10, ln);
+        });
+      } else {
+        c += '0.353 0.420 0.490 rg\n';
+        c += pdfText('F1', 8.2, 36, 60, 'Sin observaciones registradas.');
+      }
+
+      // Pie de página
+      c += '0.773 0.851 0.925 RG 0.8 w 26 30 m 766 30 l S\n';
+      c += '0.353 0.420 0.490 rg\n';
+      c += pdfText('F1', 6.8, 26, 16, creditosTxt);
+      c += '0.000 0.231 0.443 rg\n';
+      c += pdfText('F2', 7.5, 702, 16, `Página ${idx + 1} / ${totalPages}`);
+
+    } else {
+      // ===== HOJA VERTICAL (612 × 792) =====
+      c += '0.000 0.176 0.353 rg 0 732 612 60 re f\n';
+      c += '0.220 0.741 0.973 rg 0 728 612 4 re f\n';
+
+      // Logo
+      c += '1 1 1 rg 30 742 38 38 re f\n';
+      c += '0.000 0.231 0.443 rg 37 753 24 15 re f\n';
+      c += '0.000 0.231 0.443 rg 43 768 12 3.5 re f\n';
+      c += '1 1 1 rg\n' + pdfCirclePath(49, 760.5, 4.8) + '\nf\n';
+      c += '0.086 0.639 0.290 RG 1.7 w 1 J 1 j 46.0 760.5 m 48.0 758.5 l 52.0 762.5 l S\n';
+
+      c += '1 1 1 rg\n';
+      c += pdfText('F2', 17, 78, 763, 'AUTOCONTROL');
+      c += '0.800 0.878 0.961 rg\n';
+      c += pdfText('F1', 9, 78, 747, `Empresas Polar · Pestaña: ${report.area || ''}`);
+
+      c += '1 1 1 rg\n';
+      c += pdfText('F2', 7.4, 380, 768, 'ID: ' + (wrapText(report.idEnvio || 'BORRADOR', 36, 1)[0] || ''));
+      c += '0.859 0.918 0.996 rg\n';
+      c += pdfText('F1', 7.2, 380, 755, 'Estado: ' + (wrapText(report.estadoTexto || 'Registrado', 38, 1)[0] || ''));
+      c += pdfText('F1', 7.0, 380, 742, 'Generado: ' + (report.fechaHoraGen || ''));
+
+      // Tarjeta de metadatos + autocontrol
+      c += '0.902 0.941 0.980 rg 0.773 0.851 0.925 RG 1 w 26 648 560 70 re B\n';
+      c += '0.773 0.851 0.925 RG 0.8 w 26 683 m 586 683 l S\n';
+
+      c += '0.000 0.231 0.443 rg\n';
+      c += pdfText('F2', 6.8, 36, 706, 'FECHA');
+      c += pdfText('F2', 6.8, 122, 706, 'TURNO');
+      c += pdfText('F2', 6.8, 184, 706, 'SUPERVISOR');
+      c += pdfText('F2', 6.8, 404, 706, 'ÁREA');
+      c += pdfText('F2', 6.8, 514, 706, 'HOJA');
+      c += pdfText('F2', 6.8, 36, 671, 'AUTOCONTROL');
+      if (equipoTxt) {
+        c += pdfText('F2', 6.8, 470, 671, 'EQUIPO / LÍNEA');
+      }
+
+      c += '0.106 0.165 0.231 rg\n';
+      c += pdfText('F1', 9.6, 36, 691, report.fecha || 'Sin fecha');
+      c += pdfText('F1', 9.6, 122, 691, report.turno || 'Sin turno');
+      c += pdfText('F1', 9.6, 184, 691, wrapText(report.supervisor || 'Sin especificar', 34, 1)[0] || '');
+      c += pdfText('F1', 9.6, 404, 691, report.area || '');
+      c += pdfText('F2', 9.6, 514, 691, `${idx + 1} de ${totalPages}`);
+
+      c += '0.000 0.231 0.443 rg\n';
+      const mLines = wrapText(item.modulo || '', equipoTxt ? 68 : 88, 2);
+      if (mLines.length === 1) {
+        c += pdfText('F2', 10.2, 36, 657, mLines[0]);
+      } else {
+        c += pdfText('F2', 8.4, 36, 661, mLines[0]);
+        c += pdfText('F2', 8.4, 36, 651, mLines[1]);
+      }
+
+      if (equipoTxt) {
+        c += pdfText('F2', 10.5, 470, 656, wrapText(equipoTxt, 16, 1)[0] || equipoTxt);
+      }
+
+      // Marco amplio de foto (560 × 536 pt)
+      c += '1 1 1 rg 0.720 0.810 0.900 RG 1 w 26 104 560 536 re B\n';
+      c += dibujarImagenAjustada(imgName, dims, 26, 104, 560, 536, 5);
+
+      // Observación
+      c += '0.972 0.984 0.996 rg 0.773 0.851 0.925 RG 0.9 w 26 42 560 54 re B\n';
+      c += '0.000 0.231 0.443 rg\n';
+      c += pdfText('F2', 7.6, 36, 83, 'OBSERVACIÓN:');
+      if (obsTxt) {
+        c += '0.106 0.165 0.231 rg\n';
+        wrapText(obsTxt, 104, 3).forEach((ln, li) => {
+          c += pdfText('F1', 8.4, 36, 71 - li * 11, ln);
+        });
+      } else {
+        c += '0.353 0.420 0.490 rg\n';
+        c += pdfText('F1', 8.4, 36, 67, 'Sin observaciones registradas.');
+      }
+
+      // Pie de página
+      c += '0.773 0.851 0.925 RG 0.8 w 26 34 m 586 34 l S\n';
+      c += '0.353 0.420 0.490 rg\n';
+      c += pdfText('F1', 6.7, 26, 20, creditosTxt);
+      c += '0.000 0.231 0.443 rg\n';
+      c += pdfText('F2', 7.5, 520, 20, `Página ${idx + 1} / ${totalPages}`);
+    }
 
     const contentId = nextId++;
     const pageId = nextId++;
     pageIds.push(pageId);
+
+    objDefs[imgId - 1] = {
+      parts: [
+        asciiBytes(
+          `<< /Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} ` +
+          `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`
+        ),
+        jpegBytes,
+        asciiBytes('\nendstream\n')
+      ]
+    };
 
     const contentBytes = asciiBytes(c);
     objDefs[contentId - 1] = {
@@ -1098,12 +1111,11 @@ function generarPdfBlob(report) {
       ]
     };
 
-    const xobjDict = pageXObjects.map((x) => `/${x.imgName} ${x.imgId} 0 R`).join(' ');
     objDefs[pageId - 1] = {
       parts: [
         asciiBytes(
-          `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ` +
-          `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << ${xobjDict} >> >> ` +
+          `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] ` +
+          `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /${imgName} ${imgId} 0 R >> >> ` +
           `/Contents ${contentId} 0 R >>\n`
         )
       ]
@@ -1167,7 +1179,7 @@ function construirTextoWhatsApp(report) {
     lineas.push(`🆔 Registro: ${report.idEnvio}`);
   }
   lineas.push(`📌 Estado: ${report.estadoTexto}`);
-  lineas.push(`📸 Fotos: ${report.photoCount} (${report.totalPages} pág. en PDF)`);
+  lineas.push(`📄 PDF: ${report.totalPages} hoja(s) (1 por autocontrol)`);
 
   const porModulo = new Map();
   report.items.forEach((x) => {
@@ -1267,7 +1279,7 @@ function abrirModalPdf(pdfObj) {
   if (title) title.textContent = `📄 PDF de ${pdfObj.area} listo`;
   if (status) status.textContent = pdfObj.statusText;
   if (name) name.textContent = pdfObj.fileName;
-  if (meta) meta.textContent = `${pdfObj.photoCount} foto(s) en ${pdfObj.pages} página(s) · ~${pdfObj.sizeKB} KB`;
+  if (meta) meta.textContent = `${pdfObj.pages} hoja(s) (1 por foto) · ~${pdfObj.sizeKB} KB`;
 
   renderPdfTabSwitcher(pdfObj.tabKey);
 
@@ -1381,6 +1393,8 @@ function enlazarEventosGlobales() {
 
       if (action === 'toggle-equipo') {
         toggleEquipoModulo(moduloId, btn.dataset.value || '');
+      } else if (action === 'rotate-photo') {
+        rotarFotoSlot(moduloId, slotId);
       } else if (action === 'clear-photo') {
         quitarFotoSlot(moduloId, slotId);
       } else if (action === 'remove-slot') {
@@ -1442,7 +1456,6 @@ function enlazarEventosGlobales() {
     });
   }
 
-  // Un solo botón de enviar en la barra inferior
   on('btnSendTab', 'click', () => enviarPestana(state.meta.activeTab));
   on('btnRetryQueue', 'click', procesarColaPendiente);
 
@@ -1476,7 +1489,6 @@ function enlazarEventosGlobales() {
     if (e.target.id === 'lightbox') cerrarLightbox();
   });
 
-  // Guardado selectivo al salir o abrir la cámara (solo módulos con cambios)
   const flushOnExit = () => {
     guardarMetaLocal();
     if (!db || dirtyModules.size === 0) return;
@@ -1548,7 +1560,6 @@ function toggleEquipoModulo(moduloId, valor) {
 
   draft.estado = tieneContenido(draft) ? 'borrador' : (draft.ultimoEnvio ? 'enviado' : 'vacio');
 
-  // Actualizar pantalla DE INMEDIATO sin esperar a IndexedDB
   reemplazarTarjetaModulo(moduloId);
   actualizarContadoresYResumen();
   guardarBorradorEnFondo(moduloId);
@@ -1595,7 +1606,6 @@ async function cargarFotoEnSlot(moduloId, slotId, file) {
       limpiarErrorEquipo(moduloId, slot.equipo);
     }
 
-    // Mostrar la foto DE INMEDIATO y guardar en segundo plano
     reemplazarTarjetaModulo(moduloId);
     actualizarContadoresYResumen();
     guardarBorradorEnFondo(moduloId);
@@ -2110,6 +2120,9 @@ function renderSlotBoxHtml(m, slot, tituloSlot, canRemove) {
   const wTxt = slot.width || '?';
   const hTxt = slot.height || '?';
   const kbTxt = slot.pesoKB || '?';
+  const orientTxt = filled
+    ? (slot.width > slot.height ? 'Horizontal' : 'Vertical')
+    : '';
 
   const previewHtml = filled
     ? `
@@ -2123,7 +2136,7 @@ function renderSlotBoxHtml(m, slot, tituloSlot, canRemove) {
           data-slot="${slot.id}"
         />
         <div class="preview-info">
-          <span>${wTxt}×${hTxt} · ~${kbTxt} KB</span>
+          <span>${orientTxt} · ${wTxt}×${hTxt} · ~${kbTxt} KB</span>
           <span>Toca para ampliar</span>
         </div>
       </div>
@@ -2134,7 +2147,11 @@ function renderSlotBoxHtml(m, slot, tituloSlot, canRemove) {
     <div class="slot-box ${filled ? 'filled' : ''}" data-modulo="${m.id}" data-slot="${slot.id}">
       <div class="slot-top">
         <span class="slot-label">${escapeHtml(tituloSlot)}</span>
-        <div style="display:flex;gap:6px;align-items:center;">
+        <div class="slot-top-actions">
+          ${filled
+            ? `<button type="button" class="btn btn-rotate" data-action="rotate-photo" data-modulo="${m.id}" data-slot="${slot.id}">↻ Rotar</button>`
+            : ''
+          }
           ${filled
             ? `<button type="button" class="btn btn-danger-ghost" data-action="clear-photo" data-modulo="${m.id}" data-slot="${slot.id}">Quitar foto</button>`
             : ''
@@ -2489,10 +2506,6 @@ function actualizarContadoresYResumen() {
   });
 
   const activeTab = TAB_MAP.get(state.meta.activeTab) || TABS[0];
-  const pagsEstimadas = activeTabFotos > 0
-    ? Math.ceil(activeTabFotos / CONFIG.PDF_ITEMS_PER_PAGE)
-    : 0;
-
   const readyEl = $('readySummary');
   const photoEl = $('photoSummary');
   const btnSend = $('btnSendTab');
@@ -2508,7 +2521,7 @@ function actualizarContadoresYResumen() {
         ? `Sin fotos aquí · ${otrasPestanasFotos} en otras pestañas`
         : 'Agrega al menos 1 foto en esta pestaña';
     } else {
-      subText = `${activeTabModulos} módulo(s) · PDF de ${pagsEstimadas} pág.`;
+      subText = `${activeTabModulos} módulo(s) · PDF de ${activeTabFotos} hoja(s)`;
       if (otrasPestanasFotos > 0) {
         subText += ` (+${otrasPestanasFotos} en otras)`;
       }
